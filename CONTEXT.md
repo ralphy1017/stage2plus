@@ -1,6 +1,6 @@
 # stage2plus: project context and validation record
 
-Updated 2026-11-07. This document explains why the current reducer has its
+Updated 2026-11-28. This document explains why the current reducer has its
 particular order and what has actually been tested. Use [README.md](README.md)
 for installation and CLI examples; use [AGENTS.md](AGENTS.md) for operational
 rules when changing or running the code.
@@ -32,6 +32,20 @@ corrections, not multiplication or photometric rescaling. Do not infer
 absolute sky surface brightness from `cal_sky_renorm/SCI`. Tests do not prove
 that the 1/f model cleanly separates detector artifacts from every true
 diffuse astronomical component.
+
+## Scan trend windows (v2.12)
+
+The keep-trend scan now supports JUMPROPE's two extended-source settings:
+`large` uses a 501-pixel running-median trend window and is the default;
+`vlarge` uses 101 pixels to retain more profile structure in the science data.
+Choose a setting globally with `--onef-trend-mode large|vlarge`, or apply
+`vlarge` only to selected fields with repeatable
+`--vlarge-visit-module PROGRAM:OBSERVTN:VISIT:MODULE` options. The scan
+window changes only when the per-frame scan is selected; a successful
+registered-dither fit does not use it. `TRNMODE` and `TRNBLOCK` in each SCI
+header record the selected policy and actual window (`0` means no scan was
+used). The 101-pixel setting has not yet had a dedicated science-quality
+comparison.
 
 ## How the method evolved
 
@@ -145,7 +159,7 @@ diffuse astronomical component.
    in all five. These are execution and background diagnostics, not source
    flux or diffuse-light validation.
 
-## Current v2.11 mode and recorded products
+## Current v2.12 mode and recorded products
 
 `steps.read_exposure` reads `SCI_ORIG` when present, otherwise `SCI`, and
 identifies unusable pixels from DO_NOT_USE DQ (grown one pixel), nonfinite or
@@ -198,8 +212,8 @@ when another group exposure is available and uses every overlapping peer.
    apply source or bright-wisp region masks. It still clips values above the
    90th percentile, so the highest source pixels can be excluded by value. It
    measures 40th-percentile row/column profiles, scans in 512-row blocks, and
-   keeps the centered profiles after subtracting a 501-pixel running-median
-   trend. Fit and subtract the primary error-weighted NMF model on this
+   keeps the centered profiles after subtracting a running-median trend
+   (501 pixels for `large`, 101 for `vlarge`). Fit and subtract the primary error-weighted NMF model on this
    scan-corrected frame before estimating the 2D low-k terms. On the
    WISP-subtracted scan residual, robust 128-pixel tile medians outside the
    dilated object mask fit a cubic surface across all four amplifiers and a
@@ -236,7 +250,7 @@ is recorded as `ONEFMETH=SELF`, `DITH1F=True`, `ONEFAPPL=True`, and
 even if QC fails or was not run; `ONEFAPPL` records subtraction and `DITH1F`
 records that some 1/f correction was applied. If auto dither fitting cannot
 be computed, a successful scan is selected as `ONEFMETH=SELF`.
-`S2PVER`, `ONEFMETH`, `ONEFSTAT`, `ONEFAPPL`, `ONEFVER`, `LOWKOBJ`, `LOWKDIL`,
+`S2PVER`, `ONEFMETH`, `ONEFSTAT`, `ONEFAPPL`, `ONEFVER`, `TRNMODE`, `TRNBLOCK`, `LOWKOBJ`, `LOWKDIL`,
 `DITH1F`, `DITHQC`, `DITHN`, `SKYSUB`, `SKYMED`, `BKG2D`, `WISPMETH`, and `PEDESTAL` distinguish
 method and product provenance.
 

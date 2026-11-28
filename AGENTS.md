@@ -3,7 +3,8 @@
 This file applies to the standalone `stage2plus` repository. Read
 [README.md](README.md) for supported CLI use, [CONTEXT.md](CONTEXT.md) for the
 scientific decision history, and [DEVELOPMENT.md](DEVELOPMENT.md) for recent
-SKYSURFIR findings and remaining validation goals. Published v2.11 keeps
+SKYSURFIR findings and remaining validation goals. The current local v2.12
+code keeps
 object masks out of the keep-trend scan, uses an initial
 Photutils mask plus a 512-pixel coarse background and 2.0σ/3-pixel residual
 segmentation to capture faint outskirts. The default order is scan, primary
@@ -12,7 +13,9 @@ then residual NMF. The two-frame NMF-order test is under
 `diagnostics/wisp-order-mini-20261107/`; the original production outputs were
 not modified. `cal/` subtracts only 1/f and both NMF corrections;
 `cal_sky_renorm/` also gets median, `Background2D`, and pedestal subtraction.
-This method has not been validated broadly.
+The scan uses the `large` 501-pixel trend window by default; `vlarge` uses 101
+pixels and can be selected globally or for specific visit/modules. The v2.12
+trend-window option has not yet been validated broadly.
 
 The earlier v2.6 20-exposure rerun is at
 `/data5/rzi/jp/stage2plus-fallback-default-mini-20261103/`; the user reviewed
@@ -22,9 +25,11 @@ summary and this worktree's status before acting.
 ## Identify the code and run before acting
 
 - Check `git status`, the current commit, and the input/output paths first.
-  The v2.11 default fits the source-unmasked scan, subtracts primary NMF,
+  The v2.12 default fits the source-unmasked scan, subtracts primary NMF,
   then fits object-masked amplifier and detector-wide low-k terms followed by
-  a residual NMF pass. `--onef-mode auto` opts into dither-first processing.
+  a residual NMF pass. Its scan trend window is 501 (`large`) unless
+  `--onef-trend-mode vlarge` or `--vlarge-visit-module` selects 101. The
+  `--onef-mode auto` option opts into dither-first processing.
   The two-frame injection test is not a production rerun or broad science
   validation.
   `--no-onef-object-mask` controls source masking for the dither fit only.
@@ -41,7 +46,7 @@ summary and this worktree's status before acting.
 
 ## Preserve the science contract
 
-1. Keep the v2.11 order for the default single-frame path: Photutils source
+1. Keep the v2.12 order for the default single-frame path: Photutils source
    segmentation and grown masks; source-unmasked keep-trend scan; primary NMF
    fit and subtraction; object-masked amplifier-local and detector-wide
    low-k fits; residual NMF fit and subtraction; object-masked median sky;
@@ -62,8 +67,13 @@ summary and this worktree's status before acting.
    Keep PRIMARY, ERR, DQ, AREA, VAR_POISSON, VAR_RNOISE, VAR_FLAT, and ASDF
    data in both outputs, replacing only SCI and adding provenance
    cards/history. Preserve FITS checksums.
-4. The v2.11 default `--onef-mode fallback` fits the Jumprope-style
+4. The v2.12 default `--onef-mode fallback` fits the Jumprope-style
    single-frame scan (`keep_trend=True`) using detector-invalid pixels only.
+   `--onef-trend-mode large` selects the 501-pixel trend window by default;
+   `vlarge` selects 101 pixels globally. Repeated
+   `--vlarge-visit-module PROGRAM:OBSERVTN:VISIT:MODULE` selectors choose 101
+   only for those fields/modules; unmatched selectors are reported in the
+   plan and run summaries. Successful dither fits do not use this scan window.
    It subtracts the primary NMF wisp fit before measuring robust 128-pixel
    tile medians outside the grown source mask plus four additional dilation
    pixels. A full-frame cubic surface is kept
@@ -136,7 +146,8 @@ summary and this worktree's status before acting.
   DITHQC is null in JSON and omitted from the SCI header.
   A group that fails after writing some exposures can leave partial products
   outside `summary.json`; reconcile or isolate them before retrying.
-- Verify SCI headers (`S2PVER`, `STGORDER`, `ONEFMETH`, `ONEFSTAT`,
+- Verify SCI headers (`S2PVER`, `STGORDER`, `ONEFMETH`, `ONEFSTAT`, `TRNMODE`,
+  `TRNBLOCK`,
   `ONEFAPPL`, `ONEFVER`, `LOWKOBJ`, `LOWKDIL`, `DITH1F`, `DITHQC`, `SKYSUB`, `SKYMED`, `BKG2D`
   where applicable, `SEGNSIG`, `SEGNPIX`, `SEGBKG`, `WISPMETH`, `PEDESTAL`), FITS
   checksums, and preserved non-SCI arrays on representative outputs. Check

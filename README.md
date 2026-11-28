@@ -4,7 +4,8 @@ Exposure-level cleanup of JWST NIRCam Stage 2 `cal` files before drizzling.
 It works on any NIRCam imaging program: exposures are grouped from their FITS
 headers into dither groups (same program, observation, visit, visit group,
 sequence, activity, detector, filter and pupil). The default per-frame method
-fits an unmasked `keep_trend=True` scan, removes the primary NMF wisp, then
+fits an unmasked `keep_trend=True` scan with the `large` 501-pixel trend window,
+removes the primary NMF wisp, then
 fits object-masked amplifier-local and detector-wide horizontal low-k terms.
 A small residual NMF fit follows the low-k correction. Use `--onef-mode auto`
 to opt into dither fitting, with the per-frame method as backup if a dither
@@ -27,7 +28,9 @@ For every exposure, in this order:
 3. **Default 1/f and WISP correction**: first run the single-frame
    Jumprope-style `profoundSkyScan(keep_trend=True)` scan. It excludes
    DQ/invalid pixels, includes source and wisp pixels in the scan profiles,
-   and clips values above the 90th percentile. Fit and subtract the primary
+   and clips values above the 90th percentile. The default `large` setting
+   uses a 501-pixel running-median trend; `vlarge` uses a 101-pixel window to
+   preserve more profile structure for very extended sources. Fit and subtract the primary
    NMF model from this scan-corrected frame. Then fit low-k components on the
    WISP-subtracted residual using robust 128-pixel tile medians outside the
    grown Photutils mask plus four extra dilation pixels. Keep a shared
@@ -92,6 +95,15 @@ are recorded together as the 1/f model.
 `--onef-mode auto` opts into dither fitting and uses that per-frame method
 when there is no usable peer or the dither scene/row fit cannot be computed.
 Unexpected processing errors fail the group.
+
+Choose the scan trend window globally with `--onef-trend-mode large` (default,
+501 pixels) or `--onef-trend-mode vlarge` (101 pixels). To use the more
+protective `vlarge` setting only for selected observations and modules, repeat
+`--vlarge-visit-module PROGRAM:OBSERVTN:VISIT:MODULE`; for example,
+`--vlarge-visit-module 01063:001:004:B`. Values must match the FITS headers.
+These settings affect the single-frame scan when it is selected; a successful
+registered-dither fit does not use the scan window. The chosen policy is
+recorded in each FITS header and in `summary.json`.
 
 Full-WCS reprojection carries valid-pixel coverage and keeps incomplete
 interpolation support out of the scene. Source matches estimate a relative
@@ -162,6 +174,8 @@ by filtering the list with `grep`.
 | `--bkg-exclude-percentile P` | `Background2D` `exclude_percentile` (default 50). |
 | `--no-onef-object-mask` | Do not mask objects in the registered-dither fit (later steps still do). |
 | `--onef-mode MODE` | `fallback` (default) uses the single-frame scan; `auto` tries dither then scan. |
+| `--onef-trend-mode MODE` | `large` uses 501 pixels (default); `vlarge` uses 101 pixels for all scan fits. |
+| `--vlarge-visit-module KEY` | Override a visit/module to `vlarge`; repeat with `PROGRAM:OBSERVTN:VISIT:MODULE`. |
 | `--dither-diagnostics` | In `auto` mode, run optional held-out row/tile RMS diagnostics; never gates dither model application. |
 | `--no-figures` | Skip the per-exposure step figures. |
 | `--plan-only` | Validate and estimate space without processing. |
@@ -192,6 +206,6 @@ SCI headers record `S2PVER`, `STGORDER`, `ONEFMETH` (`DITHER` or `SELF`),
 applied), `DITHQC` (when optional held-out diagnostics were run), `DITHN` (the
 number of peers in the selected scene),
 `ONEFOBJ`, `SEGNSIG`, `SEGNPIX`, `SEGBKG`, `SKYSUB`, `SKYMED`, `BKG2D`,
-`WISPMETH` and `PEDESTAL`.
+`WISPMETH`, `PEDESTAL`, `TRNMODE` and `TRNBLOCK`.
 `summary.json` records the selected method, scan selection reason, dither
 attempts when `auto` is used, and any group errors.

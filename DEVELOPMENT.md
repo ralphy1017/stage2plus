@@ -3,7 +3,9 @@
 **Audience:** future agents developing the standalone Stage2Plus reducer and
 its SKYSURFIR integration.
 
-**Status:** v2.11 sets the default per-frame order to keep-trend scan,
+**Status:** v2.12 keeps the v2.11 per-frame order and adds JUMPROPE-style
+trend-window selection: `large` uses 501 pixels by default and `vlarge` uses
+101 pixels, selectable globally or by visit/module. The default per-frame order is keep-trend scan,
 primary NMF fit/subtraction, object-masked 2D low-k fit, then a residual NMF
 fit on the sky-bearing `cal`. `cal/` still excludes median, `Background2D`,
 and pedestal subtraction. Those sky steps follow NMF in `cal_sky_renorm/`.
@@ -30,9 +32,11 @@ The long-term scope is all selected science imaging, including groups with
 fewer than four dithers. Instrument-specific adapters and validation are
 required: current Stage2Plus supports NIRCam imaging, and its NIRCam masks,
 templates, and thresholds must not be applied blindly to NIRISS or MIRI. The
-current published method is the v2.11 NMF-before-low-k single-frame fit,
+current method is the v2.11 NMF-before-low-k single-frame fit,
 following the user's review of v2.7 residuals and the two-frame template
-injection comparison. Unsupported or failed exposures must receive an
+injection comparison. The current local v2.12 code accepts `--onef-trend-mode`
+and per-visit `--vlarge-visit-module` overrides; no vlarge science rerun has
+yet been recorded. Unsupported or failed exposures must receive an
 explicit hold or failure status, never silently pass through as corrected.
 
 This brief does not authorize a production database run. It records the
@@ -215,9 +219,10 @@ pilot did not run Image3 or perform a complete source-flux injection study.
 
 ## Current default mode and optional dither mode
 
-The current v2.11 method is the single-frame unmasked scan, primary NMF,
+The current v2.12 method is the single-frame unmasked scan, primary NMF,
 object-masked amplifier-local and detector-wide y-only low-k fits, and a
-residual NMF pass. The dither
+residual NMF pass. Its scan trend window defaults to 501 (`large`); choosing
+`vlarge` changes the window to 101, globally or for listed visit/modules. The dither
 workflow described below is opt-in through
 `--onef-mode auto`; the user selected per-frame modeling after reviewing
 residuals in the dither-default figures.
@@ -241,7 +246,10 @@ per-exposure outcome. Do not require a complete four-dither group to attempt
    use it to measure transfer to held-out peers, not as the default.
 3. **Default per-exposure joint fit.** The scan follows the invalid-pixel-only,
    source-unmasked NEP/JumproPe `scan_1f(..., keep_trend=True)` behavior
-   referenced by [`../stage2-plus.py`](../stage2-plus.py). For low-k fitting,
+referenced by [`../stage2-plus.py`](../stage2-plus.py), with `trend_block=501`
+for `large` or 101 for `vlarge`. The CLI defaults to `large`; use repeated
+`--vlarge-visit-module PROGRAM:OBSERVTN:VISIT:MODULE` options for selected
+fields, or set `--onef-trend-mode vlarge` globally. For low-k fitting,
    use robust tile medians outside the grown source mask plus four pixels.
    Retain the shared cubic surface; add the amplifier-local quadratic minus
    that shared surface, and a detector-wide quadratic in y that is constant
@@ -254,7 +262,7 @@ per-exposure outcome. Do not require a complete four-dither group to attempt
    computed dither model. Validate source flux and diffuse-sky recovery before
    treating the local candidate as production-ready.
 
-## Sky-preserving output semantics (v2.11)
+## Sky-preserving output semantics (v2.12)
 
 `cal/` is the product for absolute sky measurements. It subtracts the
 keep-trend scan, primary NMF model, masked low-k components fitted on the
@@ -335,7 +343,7 @@ background metrics. Calibrate any acceptance tolerance from these tests.
 - Keep a `REVIEW` state for valid models whose QC is borderline. `DITHQC=False`
   must never silently become an unqualified production pass.
 
-## Validation gates before broad science deployment of v2.11
+## Validation gates before broad science deployment of v2.12
 
 Run small, isolated tests first; leave existing NEP notebooks and live
 reductions unchanged.
@@ -362,7 +370,8 @@ reductions unchanged.
    quality state meet the declared policy. Decide separately whether
    registered-dither `auto` mode is useful for a deployment. The published
    default is per-frame scan, primary NMF, masked low-k surfaces, and residual
-   NMF; broad science validation remains outstanding.
+   NMF. The 101-pixel `vlarge` option has not yet had a science-quality
+   comparison; broad science validation remains outstanding.
 6. **Resource test:** benchmark workers by dither group with single-threaded
    BLAS/OpenMP. Measure peak RSS, read/write throughput, CPU utilization, and
    time by method. Preserve the shared CPU lease and bounded I/O policy.

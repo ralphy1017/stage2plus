@@ -36,7 +36,8 @@ WISP_SUPPORT_GROWTH = 8    # pixels excluded around the wisp template support
 MAX_HELDOUT = 2            # dithers withheld from each 1/f scene for QC
 MIN_DITHER_SCENE_PEERS = 1
 SCAN_BLOCK_ROWS = 512
-SCAN_TREND_BLOCK = 501
+SCAN_TREND_BLOCKS = {"large": 501, "vlarge": 101}
+SCAN_TREND_BLOCK = SCAN_TREND_BLOCKS["large"]
 LOWK_MASK_DILATION = 4
 GLOBAL_Y_POLY_DEGREE = 2
 GLOBAL_Y_BIN_ROWS = 64
@@ -505,10 +506,12 @@ def _scan_1f_xy(image: np.ndarray, invalid: np.ndarray,
 
     Estimate column profiles in row blocks and row profiles across the full
     width. Keep their centered 40th-percentile structure after removing a
-    501-pixel running-median trend, matching the Jumprope keep_trend=True
-    configuration. No segmentation/source mask is applied; the upper 10% of
-    valid values are still clipped regardless of whether they belong to
-    sources. Masked science pixels are not changed by this model.
+    running-median trend of the configured width, matching the Jumprope
+    keep_trend=True behavior. A 501-pixel window is the ``large`` setting;
+    101 pixels is the more protective ``vlarge`` setting. No segmentation/
+    source mask is applied; the upper 10% of valid values are still clipped
+    regardless of whether they belong to sources. Masked science pixels are
+    not changed by this model.
     """
     original = np.asarray(image, dtype=np.float32)
     bad = np.asarray(invalid, dtype=bool) | ~np.isfinite(original) | (original == 0)
@@ -580,9 +583,13 @@ def _scan_1f_xy(image: np.ndarray, invalid: np.ndarray,
     return model, stats
 
 
-def scan_onef(image: np.ndarray, invalid: np.ndarray) -> tuple[np.ndarray, dict]:
-    """Single-frame backup using Jumprope's keep_trend=True scan orientation."""
-    model_xy, meta = _scan_1f_xy(np.asarray(image).T, np.asarray(invalid).T)
+def scan_onef(image: np.ndarray, invalid: np.ndarray,
+              trend_block: int = SCAN_TREND_BLOCK) -> tuple[np.ndarray, dict]:
+    """Single-frame scan; trend_block selects JUMPROPE large/vlarge strength."""
+    if trend_block not in SCAN_TREND_BLOCKS.values():
+        raise ValueError(f"Unsupported keep-trend window: {trend_block}")
+    model_xy, meta = _scan_1f_xy(np.asarray(image).T, np.asarray(invalid).T,
+                                 trend_block=trend_block)
     return np.asarray(model_xy.T, dtype=np.float32), meta
 
 

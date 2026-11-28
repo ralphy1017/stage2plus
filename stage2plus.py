@@ -45,7 +45,7 @@ from scipy import ndimage as ndi
 import steps
 from figures import BIN, plot_steps
 
-VERSION = "2.11"
+VERSION = "2.12"
 MIN_DITHERS = 1
 DITHER_MIN_DITHERS = 2
 DETECTOR_PATTERN = re.compile(r"^NRC[AB](?:[1-4]|LONG)$")
@@ -65,6 +65,15 @@ def group_label(info: dict) -> str:
                      info["filter"], info["pupil"])).lower()
 
 
+def parse_vlarge_selector(value: str) -> tuple[str, str, str, str]:
+    """Parse PROGRAM:OBSERVTN:VISIT:MODULE, matching FITS header values."""
+    parts = tuple(part.strip().upper() for part in value.split(":"))
+    if (len(parts) != 4 or any(not part for part in parts)
+            or parts[3] not in {"A", "B"}):
+        raise ValueError("expected PROGRAM:OBSERVTN:VISIT:MODULE, with module A or B")
+    return parts
+
+
 def _display_bin(image: np.ndarray) -> np.ndarray:
     """Downsample a model for figures without retaining another full frame."""
     factor = BIN
@@ -75,11 +84,13 @@ def _display_bin(image: np.ndarray) -> np.ndarray:
 
 def _scan_onef(exp: steps.Exposure, fallback_bad: np.ndarray,
                lowk_object_mask: np.ndarray, *,
+               trend_mode: str,
+               trend_block: int,
                capture_components: bool,
                dither_attempted: bool, dither_error: str | None,
                selection_reason: str) -> tuple[np.ndarray, dict]:
     """Fit the source-unmasked scan; low-k fits follow the primary NMF pass."""
-    model, scan_meta = steps.scan_onef(exp.science, fallback_bad)
+    model, scan_meta = steps.scan_onef(exp.science, fallback_bad, trend_block)
     components = ({"scan": _display_bin(model)} if capture_components else None)
     return model, {"method": "SELF", "status": "REVIEW", "applied": True,
                    "object_mask": False,
@@ -91,7 +102,9 @@ def _scan_onef(exp: steps.Exposure, fallback_bad: np.ndarray,
                    "dither_error": dither_error,
                    "fallback_attempted": True,
                    "fallback_reason": selection_reason,
-                   "fallback": {**scan_meta,
+                   "trend_mode": trend_mode,
+                   "trend_block": trend_block,
+                   "fallback": {**scan_meta, "trend_mode": trend_mode,
                                 "algorithm": "SCAN_KEEP_TREND_THEN_NMF_THEN_MASKED_AMP_2D_AND_GLOBAL_Y_POLY"},
                    "_components": components,
                    "model_rms": scan_meta["model_rms"],
@@ -104,10 +117,12 @@ def fit_onef(exp: steps.Exposure, peers: list[steps.Exposure], good: np.ndarray,
              capture_components: bool,
              peer_exclusions: list[np.ndarray], target_sources: np.ndarray,
              peer_sources: list[np.ndarray], dither_diagnostics: bool,
-             onef_mode: str) -> tuple[np.ndarray, dict]:
+             onef_mode: str, trend_mode: str,
+             trend_block: int) -> tuple[np.ndarray, dict]:
     """Select the scan by default; optionally try dither first in auto mode."""
     if onef_mode == "fallback":
         return _scan_onef(exp, fallback_bad, lowk_object_mask,
+                          trend_mode=trend_mode, trend_block=trend_block,
                           capture_components=capture_components,
                           dither_attempted=False,
                           dither_error=None,
@@ -123,6 +138,7 @@ def fit_onef(exp: steps.Exposure, peers: list[steps.Exposure], good: np.ndarray,
         status = "PASS" if dither_meta["qc_accepted"] is True else "REVIEW"
         return dither_model, {**dither_meta, "method": "DITHER",
                               "status": status, "applied": True,
+                              "trend_mode": trend_mode, "trend_block": None,
                               "object_mask": dither_object_mask,
                               "dither_attempted": True,
                               "fallback_attempted": False,
@@ -134,6 +150,7 @@ def fit_onef(exp: steps.Exposure, peers: list[steps.Exposure], good: np.ndarray,
     # scan model; large groups can otherwise have a high peak RSS here.
     del dither_model
     return _scan_onef(exp, fallback_bad, lowk_object_mask,
+                      trend_mode=trend_mode, trend_block=trend_block,
                       capture_components=capture_components,
                       dither_attempted=True,
                       dither_error=dither_error,
@@ -144,6 +161,8 @@ def process_group(label: str, paths: list[str], cfg: dict) -> dict:
     out = Path(cfg["output_dir"])
     exposures = [steps.read_exposure(Path(p)) for p in paths]
     detector, band = exposures[0].detector, exposures[0].band
+    trend_mode = cfg.get("trend_modes", {}).get(label, cfg["onef_trend_mode"])
+    trend_block = steps.SCAN_TREND_BLOCKS[trend_mode]
     template = steps.basis_path(Path(cfg["template_dir"]), detector, band)
     basis = steps.load_basis(template, exposures[0].science.shape) if template else None
 
@@ -179,7 +198,7 @@ def process_group(label: str, paths: list[str], cfg: dict) -> dict:
             cfg["figures"],
             [onef_masks[j] for j in peer_indices], objects[i],
             [objects[j] for j in peer_indices], cfg["dither_diagnostics"],
-            cfg["onef_mode"])
+            cfg["onef_mode"], trend_mode, trend_block)
         onef_components = onef_meta.pop("_components", None)
 
         wisp_primary = wisp_residual = wisp = None
@@ -283,6 +302,9 @@ def process_group(label: str, paths: list[str], cfg: dict) -> dict:
                  "ONEFMETH": (onef_meta["method"], "selected 1/f method"),
                  "ONEFSTAT": (onef_meta["status"], "selected method QC status"),
                  "ONEFAPPL": (onef_meta["applied"], "1/f model subtracted"),
+                 "TRNMODE": (onef_meta["trend_mode"], "large or vlarge scan trend"),
+                 "TRNBLOCK": (onef_meta["trend_block"] or 0,
+                              "scan trend window; 0 if dither selected"),
                  "ONEFVER": ("DITH-PH25" if onef_meta["method"] == "DITHER"
                              else "SCAN-KT4", "selected 1/f implementation"),
                  "DITH1F": (onef_meta["applied"], "1/f correction applied"),
@@ -339,9 +361,12 @@ def process_group(label: str, paths: list[str], cfg: dict) -> dict:
 
         noise = steps.robust_sigma(final_sky[sky_good][::40])
         if cfg["figures"]:
+            trend_label = (f"{onef_meta['trend_mode']} / {onef_meta['trend_block']} px"
+                           if onef_meta["trend_block"] else
+                           f"{onef_meta['trend_mode']} / scan not used")
             plot_steps(out / "figures" / (Path(name).stem + "_steps.png"),
                        f"{name} | {detector} {band} | 1/f {onef_meta['method']} "
-                       f"({onef_meta['status']})",
+                       f"({onef_meta['status']}; trend {trend_label})",
                        [("Input SCI", exp.science, "sky"),
                         (("Mask for low-k fits (scan stays unmasked); sky mask"
                           if onef_meta["method"] == "SELF" else
@@ -356,7 +381,7 @@ def process_group(label: str, paths: list[str], cfg: dict) -> dict:
                          None if onef_components is None else onef_components["amp_local"], "model_binned"),
                         ("Masked detector-wide y polynomial",
                          None if onef_components is None else onef_components["global_y"], "model_binned"),
-                        (f"{onef_meta['method']} 1/f model", onef, "model"),
+                        (f"{onef_meta['method']} 1/f model ({trend_label})", onef, "model"),
                         (("After low-k + primary NMF" if onef_meta["method"] == "SELF"
                           else "After selected 1/f + NMF"), after_lowk, "sky"),
                         ("Residual NMF wisp model", wisp_residual, "model"),
@@ -411,6 +436,10 @@ def write_models(exp, path: Path, objects, lowk_mask, sky_mask, onef, background
     primary.header["WISPPASS"] = (2 if wisp_residual is not None else
                                     1 if wisp_primary is not None else 0,
                                     "primary plus residual NMF fits")
+    primary.header["TRNMODE"] = (onef_meta["trend_mode"],
+                                  "large or vlarge scan trend policy")
+    primary.header["TRNBLOCK"] = (onef_meta["trend_block"] or 0,
+                                   "scan trend window; 0 if dither selected")
     primary.header["DITH1F"] = (onef_meta["applied"], "1/f correction applied")
     if onef_meta["qc_accepted"] is not None:
         primary.header["DITHQC"] = (onef_meta["qc_accepted"], "dither QC passed")
@@ -486,6 +515,12 @@ def main() -> int:
                         default="fallback",
                         help="fallback (default): unmasked keep_trend scan, primary NMF, masked amplifier and detector-y low-k fits, then residual NMF; "
                              "auto: try registered dithers and use the per-frame fit only if fitting fails")
+    parser.add_argument("--onef-trend-mode", choices=("large", "vlarge"),
+                        default="large",
+                        help="keep-trend scan strength: large uses a 501-pixel trend window (default); vlarge uses 101")
+    parser.add_argument("--vlarge-visit-module", action="append", default=[],
+                        metavar="PROGRAM:OBSERVTN:VISIT:MODULE",
+                        help="apply vlarge to this visit/module; repeat as needed, e.g. 01063:001:004:B")
     parser.add_argument("--no-figures", action="store_true")
     parser.add_argument("--plan-only", action="store_true")
     args = parser.parse_args()
@@ -511,6 +546,22 @@ def main() -> int:
     groups = defaultdict(list)
     for path, info in infos.items():
         groups[group_label(info)].append(path)
+    try:
+        vlarge_selectors = {parse_vlarge_selector(value)
+                            for value in args.vlarge_visit_module}
+    except ValueError as exc:
+        parser.error(f"invalid --vlarge-visit-module: {exc}")
+    trend_modes = {}
+    matched_vlarge_selectors = set()
+    for label, group_paths in groups.items():
+        info = infos[group_paths[0]]
+        selector = (*info["visit"][:3], info["detector"][3])
+        if selector in vlarge_selectors:
+            trend_modes[label] = "vlarge"
+            matched_vlarge_selectors.add(selector)
+        else:
+            trend_modes[label] = args.onef_trend_mode
+    trend_mode_group_counts = dict(Counter(trend_modes.values()))
     small = sorted(label for label, files in groups.items() if len(files) < MIN_DITHERS)
     if small:
         parser.error(f"{len(small)} groups have fewer than {MIN_DITHERS} dithers: {small[:10]}")
@@ -546,6 +597,11 @@ def main() -> int:
                           "shortwave_with_longwave_mask": len(lw_models),
                           "workers": args.workers,
                           "onef_mode": args.onef_mode,
+                          "default_trend_mode": args.onef_trend_mode,
+                          "trend_mode_group_counts": trend_mode_group_counts,
+                          "vlarge_visit_module_overrides": sorted(vlarge_selectors),
+                          "unmatched_vlarge_visit_module_overrides": sorted(
+                              vlarge_selectors - matched_vlarge_selectors),
                           "estimated_output_bytes": len(paths) * (2 * kept + 14 * npix),
                           "free_bytes": shutil.disk_usage(output_dir.parent).free}, indent=2))
         return 0
@@ -556,7 +612,9 @@ def main() -> int:
            "bkg_exclude_percentile": args.bkg_exclude_percentile, "lw_models": lw_models,
            "onef_object_mask": not args.no_onef_object_mask,
            "dither_diagnostics": args.dither_diagnostics,
-           "onef_mode": args.onef_mode}
+           "onef_mode": args.onef_mode,
+           "onef_trend_mode": args.onef_trend_mode,
+           "trend_modes": trend_modes}
     print(f"Starting {len(paths)} exposures in {len(groups)} dither groups "
           f"({len(long_groups)} LW, {len(short_groups)} SW); up to {args.workers} workers",
           flush=True)
@@ -568,7 +626,8 @@ def main() -> int:
                      key=lambda r: r["file"])
     summary = {"stage2plus": VERSION,
                "method": (
-                   ("unmasked Jumprope-style keep-trend scan -> primary NMF wisp -> "
+                   ("unmasked Jumprope-style keep-trend scan (501 px default; "
+                    "101 px for vlarge-selected groups) -> primary NMF wisp -> "
                     "object-masked amplifier-local 2D and detector-wide y-polynomial "
                     "low-k -> residual NMF fit (default); PHANGS-style multi-exposure "
                     "dither is opt-in"
@@ -580,6 +639,12 @@ def main() -> int:
                "settings": {"min_dithers": MIN_DITHERS, "workers": args.workers,
                             "dither_min_dithers": DITHER_MIN_DITHERS,
                             "onef_mode": args.onef_mode.upper(),
+                            "default_trend_mode": args.onef_trend_mode.upper(),
+                            "default_trend_block": steps.SCAN_TREND_BLOCKS[args.onef_trend_mode],
+                            "trend_mode_group_counts": trend_mode_group_counts,
+                            "vlarge_visit_module_overrides": sorted(vlarge_selectors),
+                            "unmatched_vlarge_visit_module_overrides": sorted(
+                                vlarge_selectors - matched_vlarge_selectors),
                             "fallback_method": "SCAN_KEEP_TREND_THEN_NMF_THEN_MASKED_AMP_2D_AND_GLOBAL_Y_POLY",
                             "dither_diagnostics": cfg["dither_diagnostics"],
                             "onef_object_mask": cfg["onef_object_mask"],
