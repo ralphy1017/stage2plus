@@ -3,44 +3,105 @@
 **Audience:** future agents developing the standalone Stage2Plus reducer and
 its SKYSURFIR integration.
 
-**Status:** v2.12 keeps the v2.11 per-frame order and adds JUMPROPE-style
-trend-window selection: `large` uses 501 pixels by default and `vlarge` uses
-101 pixels, selectable globally or by visit/module. The default per-frame order is keep-trend scan,
-primary NMF fit/subtraction, object-masked 2D low-k fit, then a residual NMF
-fit on the sky-bearing `cal`. `cal/` still excludes median, `Background2D`,
-and pedestal subtraction. Those sky steps follow NMF in `cal_sky_renorm/`.
-Object segmentation remains a 2.8σ/5-pixel seed plus 2.0σ/3-pixel residual
-detections after a seed-masked 512-pixel coarse background. A two-frame
-template-injection test is in `diagnostics/wisp-order-mini-20261107/`; the
-code-path mini-run is in `/tmp/stage2plus-v211-wisp-order-mini-20261107/`.
-The tested low-k-before-NMF order allowed the 1/f model to absorb 47–58% of a
-known injected WISP pattern; the revised order reduced that to 3–6%. This is
-not broad source-flux or diffuse-light validation, and production outputs
-were not changed.
+**Status:** Local v2.14 keeps the v2.12 default per-frame order and 501-pixel
+`large` trend window. It adds an opt-in `masked-continuous` scan fit that uses
+the grown+dilated object mask while measuring profiles and smooths adjacent
+column estimates (8 px by default). The default scan remains unmasked. A new
+default-on switch controls the amplifier-local 2D low-k correction;
+`--no-onef-amp-lowk` disables that four-region component while retaining the
+detector-wide y-only correction. The
+new mode was tested on all available cal exposures for program 01208,
+observation 004; it has not been pushed or adopted as the general default.
+The local low-k fitter now skips only an amplifier with too few valid tiles,
+and model FITS are written with checksums. The default per-frame order remains
+keep-trend scan, primary NMF fit/subtraction, object-masked 2D low-k fit, then
+a residual NMF fit on the sky-bearing `cal`. `cal/` still excludes median,
+`Background2D`, and pedestal subtraction. Those sky steps follow NMF in
+`cal_sky_renorm/`. Object segmentation remains a 2.8σ/5-pixel seed plus
+2.0σ/3-pixel residual detections after a seed-masked 512-pixel coarse
+background. The two-frame template-injection test is in
+`diagnostics/wisp-order-mini-20261107/`; the code-path mini-run is in
+`/tmp/stage2plus-v211-wisp-order-mini-20261107/`. The tested
+low-k-before-NMF order allowed the 1/f model to absorb 47–58% of a known
+injected WISP pattern; the revised order reduced that to 3–6%. This is not
+broad source-flux or diffuse-light validation, and production outputs were
+not changed.
 
 ## User goal
 
-The user's current instruction keeps the method per frame: do not source-mask
-the `keep_trend=True` scan; use a slightly dilated object mask only when
-measuring amplifier-local and detector-wide horizontal low-k components.
-Subtract these components together in one 1/f step. The registered-dither
-method remains opt-in via `--onef-mode auto`. Keep the sky-retaining `cal/`
-and sky-subtracted `cal_sky_renorm/` branches consistent with the selected
+The standing default remains the source-unmasked per-frame
+`keep_trend=True` scan; the registered-dither method remains opt-in via
+`--onef-mode auto`. The current 01208/004 test adds an opt-in source-masked
+scan mode for this extended-source case. Keep the sky-retaining `cal/` and
+sky-subtracted `cal_sky_renorm/` branches consistent with the selected
 correction model.
 
 The long-term scope is all selected science imaging, including groups with
 fewer than four dithers. Instrument-specific adapters and validation are
 required: current Stage2Plus supports NIRCam imaging, and its NIRCam masks,
 templates, and thresholds must not be applied blindly to NIRISS or MIRI. The
-current method is the v2.11 NMF-before-low-k single-frame fit,
-following the user's review of v2.7 residuals and the two-frame template
-injection comparison. The current local v2.12 code accepts `--onef-trend-mode`
-and per-visit `--vlarge-visit-module` overrides; no vlarge science rerun has
-yet been recorded. Unsupported or failed exposures must receive an
-explicit hold or failure status, never silently pass through as corrected.
+general default remains the v2.12 source-unmasked scan followed by NMF and
+masked low-k corrections. The local v2.14 code also accepts
+`--onef-trend-mode`, `--onef-scan-mode`, `--onef-continuity-px`, and
+per-visit `--vlarge-visit-module` overrides. Unsupported or failed exposures
+must receive an explicit hold or failure status, never silently pass through
+as corrected.
 
 This brief does not authorize a production database run. It records the
 requested behavior and the evidence still needed before broad use.
+
+## 2026-11-28: source-masked continuous scan test on 01208/004
+
+The current user reported that the unmasked per-column scan oversubtracts
+diffuse galaxy-cluster light and leaves amplifier/background offsets in
+observation 01208/004. The code now has the opt-in
+`--onef-scan-mode masked-continuous` path. It measures both scan profiles
+outside `LOWKMASK` (grown Photutils objects plus four extra dilation pixels),
+applies the estimated correction beneath masked pixels, and applies an 8-pixel
+Gaussian regularization along detector columns and across amplifier-profile
+seams. The option does not change the default `legacy` source-unmasked scan.
+`--onef-trend-mode large|vlarge` still chooses the 501- or 101-pixel trend
+window independently.
+
+The scan-only comparison used all 320 available NIRCam `cal` exposures. For
+the 13 long-wave frames where the grown+dilated mask covered over half the
+detector, masked-continuous `large` reduced median RMS of the fitted model
+under objects by 57% versus unmasked `large` (0.002471 to 0.001063 MJy/sr).
+The median unmasked row-profile RMS improved by 38% (0.001553 to 0.000959),
+and the four-amplifier median span improved by 10% (0.001713 to 0.001545).
+Masked-continuous `vlarge` preserved slightly more model-scale source
+structure (object-region model RMS 0.000972) but left more row residual and a
+slightly larger amplifier span. `large` was selected as the better balance
+for this observation. These are model/residual diagnostics, not an injected
+galaxy-flux recovery test.
+
+The full local run used 16 leased CPUs, all 320 files, and the
+`masked-continuous`/501-pixel setting. It completed 320 `cal/`, 320
+`cal_sky_renorm/`, 320 model FITS, and 320 figures with zero group errors.
+Every exposure records `DITH1F=True`, `ONEFOBJ=True`, `ONEFVER=SCAN-MC1`, and
+`TRNBLOCK=501`. The final masked median in `cal_sky_renorm/` was at most
+5.9e-11 MJy/sr in absolute value. Exact sequential SCI arithmetic closed for
+all 320 `cal/` and `cal_sky_renorm/` files; the two product directories and
+all model HDUs have valid FITS checksums.
+
+Nineteen exposures had one amplifier with fewer than 11 unmasked 128-pixel
+tiles. The local low-k fit now records and skips only that amplifier instead
+of failing the exposure or fitting a surface through the cluster. This avoids
+an unsupported local fit but can leave a residual amplifier offset there;
+inspect the listed amplifier entries in `summary.json` before downstream use.
+The initial attempt stopped at 58/320 because it failed the whole group when
+A3 was unmeasurable in `jw01208004001_04101_00006_nrcblong_cal.fits`. Do not
+use the partial first attempt.
+
+The successful outputs and comparison figures are under
+`/data5/rzi/jp/stage2plus-1208004-masked-continuous-large-rerun-20261128/` and
+`/data5/rzi/jp/stage2plus-1208004-scan-comparison-20261128/`. The incomplete
+first attempt is under
+`/data5/rzi/jp/stage2plus-1208004-masked-continuous-large-20261128/`.
+Production outputs were not modified. The opt-in algorithm, 8-pixel
+regularization scale, per-amplifier skip rule, and source-flux preservation
+still need independent injection and manual validation on this and other
+cluster observations before changing the global default.
 
 ## Current implementation and pilot evidence
 
@@ -217,15 +278,20 @@ ERR, ASDF, and retained-HDU checks. That validates file assembly for those
 examples; it does not establish science quality across the database. The
 pilot did not run Image3 or perform a complete source-flux injection study.
 
-## Current default mode and optional dither mode
+## Current v2.14 default and optional modes
 
-The current v2.12 method is the single-frame unmasked scan, primary NMF,
+The current default remains the single-frame unmasked scan, primary NMF,
 object-masked amplifier-local and detector-wide y-only low-k fits, and a
 residual NMF pass. Its scan trend window defaults to 501 (`large`); choosing
 `vlarge` changes the window to 101, globally or for listed visit/modules. The dither
 workflow described below is opt-in through
 `--onef-mode auto`; the user selected per-frame modeling after reviewing
 residuals in the dither-default figures.
+
+The four-amplifier local 2D component is enabled by default. Pass
+`--no-onef-amp-lowk` to omit only that component in the scan fallback; the
+detector-wide y-only polynomial, scan, and NMF steps remain active. `AMPLOWK`
+in SCI/model FITS and `onef_amp_lowk` in `summary.json` record the selection.
 
 For every exposure in the frozen science manifest, record exactly one
 per-exposure outcome. Do not require a complete four-dither group to attempt
@@ -262,11 +328,13 @@ fields, or set `--onef-trend-mode vlarge` globally. For low-k fitting,
    computed dither model. Validate source flux and diffuse-sky recovery before
    treating the local candidate as production-ready.
 
-## Sky-preserving output semantics (v2.12)
+## Sky-preserving output semantics (v2.14)
 
 `cal/` is the product for absolute sky measurements. It subtracts the
-keep-trend scan, primary NMF model, masked low-k components fitted on the
-WISP-corrected residual, and a small residual NMF model. It receives no
+keep-trend scan, primary NMF model, the default-on masked amplifier-local
+low-k component, the detector-wide y-only correction, and a small residual
+NMF model. The amplifier-local component can be disabled with
+`--no-onef-amp-lowk` while the detector-wide correction remains active. It receives no
 median-sky, `Background2D`, or pedestal subtraction. `cal_sky_renorm/`
 subtracts the object-masked median, `Background2D` residual, and final
 pedestal as well. Final-pair figures use a shared absolute MJy/sr stretch.
@@ -343,7 +411,7 @@ background metrics. Calibrate any acceptance tolerance from these tests.
 - Keep a `REVIEW` state for valid models whose QC is borderline. `DITHQC=False`
   must never silently become an unqualified production pass.
 
-## Validation gates before broad science deployment of v2.12
+## Validation gates before broad science deployment of v2.13
 
 Run small, isolated tests first; leave existing NEP notebooks and live
 reductions unchanged.
@@ -370,8 +438,9 @@ reductions unchanged.
    quality state meet the declared policy. Decide separately whether
    registered-dither `auto` mode is useful for a deployment. The published
    default is per-frame scan, primary NMF, masked low-k surfaces, and residual
-   NMF. The 101-pixel `vlarge` option has not yet had a science-quality
-   comparison; broad science validation remains outstanding.
+   NMF. The 101-pixel trend was compared scan-only on 01208/004, but no full
+   101-pixel Stage2Plus run or source-flux injection comparison was done;
+   broad science validation remains outstanding.
 6. **Resource test:** benchmark workers by dither group with single-threaded
    BLAS/OpenMP. Measure peak RSS, read/write throughput, CPU utilization, and
    time by method. Preserve the shared CPU lease and bounded I/O policy.
@@ -380,6 +449,38 @@ Do not claim the local candidate is ready until the pilot has no unexplained
 missing exposures, source flux and diffuse sky are validated, all method and
 QC states are represented in the ledger, and partial outputs cannot be
 mistaken for completed products.
+
+## 2026-11-29 — optional amplifier-local low-k correction
+
+Stage2Plus v2.14 adds `--no-onef-amp-lowk`. The four-region amplifier-local
+2D correction remains enabled by default; passing this flag skips only that
+component in the single-frame scan fallback. The keep-trend scan, primary and
+residual NMF fits, and detector-wide y-only low-k correction remain active.
+The `AMPLOWK` SCI/model FITS card and `onef_amp_lowk` summary setting record
+the selection. Registered-dither mode does not use this fallback component.
+
+The matched test covered all six 04101 F150W dithers on each of NRCB2 and
+NRCB4 (12 short-wave target frames) plus six matching NRCBLONG mask frames.
+Both v2.14 runs used masked-continuous scan, 501-pixel trend, 8-pixel profile
+continuity, and identical masks/NMF/sky steps; only the opt-out flag differed.
+Each run completed 18/18 outputs across three groups with zero errors. The
+SCI headers and summaries report `AMPLOWK=True` for default-on and `False`
+for opt-out. Both sky-subtracted branches had maximum absolute masked median
+2.91e-11 MJy/sr.
+
+The four contact sheets compare `cal/` and `cal_sky_renorm/` for both
+detectors with a common group stretch and an `OFF - ON` change panel. The
+change has both signs: disabling the component does not simply preserve more
+flux everywhere. In the correction model, blue/negative values are added to
+the SCI when subtracted; this sign is visible in the signed difference maps.
+The figures show the effect of the switch but do not establish cluster-flux
+recovery or a scientific preference for switching it off. The default stays
+on as requested.
+
+- Default-on products: `/data5/rzi/jp/stage2plus-1208004-cluster-sw-amp-lowk-on-v214-20261129/`
+- Opt-out products: `/data5/rzi/jp/stage2plus-1208004-cluster-sw-amp-lowk-off-20261129/`
+- Comparison figures: `/data5/rzi/jp/stage2plus-1208004-cluster-sw-amp-lowk-comparison-20261129/`
+- Input manifest: `/tmp/stage2plus-1208004-cluster-sw-before-fix.txt`
 
 ## Implementation order
 

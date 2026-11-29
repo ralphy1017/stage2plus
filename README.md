@@ -7,6 +7,9 @@ sequence, activity, detector, filter and pupil). The default per-frame method
 fits an unmasked `keep_trend=True` scan with the `large` 501-pixel trend window,
 removes the primary NMF wisp, then
 fits object-masked amplifier-local and detector-wide horizontal low-k terms.
+The amplifier-local correction is on by default; pass
+`--no-onef-amp-lowk` to skip only that component while keeping the detector-wide
+y correction.
 A small residual NMF fit follows the low-k correction. Use `--onef-mode auto`
 to opt into dither fitting, with the per-frame method as backup if a dither
 model cannot be computed.
@@ -40,7 +43,10 @@ For every exposure, in this order:
    structure without rotating to follow sources. Evaluate both low-k maps
    under masked sources and subtract the combined 1/f model once. Fit a small
    residual NMF model on the resulting sky-bearing `cal` and subtract it as
-   well. `LOWKMASK`, `LOWKOBJ`, and `LOWKDIL` record the low-k fit mask. The
+   well. The four-region amplifier-local term is enabled by default;
+   `--no-onef-amp-lowk` omits it without changing the scan, NMF, or
+   detector-wide y-only polynomial. `AMPLOWK` records that setting.
+   `LOWKMASK`, `LOWKOBJ`, and `LOWKDIL` record the low-k fit mask. The
    method is recorded as `ONEFMETH=SELF` and `ONEFSTAT=REVIEW`; it has no
    independent held-out validation. A two-frame WISP-template injection
    comparison is in `diagnostics/wisp-order-mini-20261107/`; broad source-flux
@@ -72,8 +78,8 @@ For every exposure, in this order:
 
 | Product | SCI |
 | --- | --- |
-| `cal_sky_renorm/` | input − scan − primary NMF − low-k − residual NMF − median sky − Background2D − pedestal |
-| `cal/` | input − scan − primary NMF − low-k − residual NMF (original sky/background retained) |
+| `cal_sky_renorm/` | input − scan − primary NMF − [optional amplifier-local low-k] − detector-y low-k − residual NMF − median sky − Background2D − pedestal |
+| `cal/` | input − scan − primary NMF − [optional amplifier-local low-k] − detector-y low-k − residual NMF (original sky/background retained) |
 
 The `cal/` product is for measuring the true sky in object-free regions: it
 subtracts only the fitted 1/f model (including its masked low-k detector
@@ -104,6 +110,15 @@ protective `vlarge` setting only for selected observations and modules, repeat
 These settings affect the single-frame scan when it is selected; a successful
 registered-dither fit does not use the scan window. The chosen policy is
 recorded in each FITS header and in `summary.json`.
+
+For fields where unmasked scan profiles absorb extended galaxies or cluster
+light, the experimental `--onef-scan-mode masked-continuous` option excludes
+the grown Photutils object mask plus four pixels while measuring scan
+profiles, then applies the fitted model under those objects. It smooths the
+profile across neighboring columns with `--onef-continuity-px` (default 8 px).
+The default remains `legacy`, which preserves the existing source-unmasked
+scan. This candidate was tested only on JWST program 01208, observation 004;
+it is not yet a generally validated replacement.
 
 Full-WCS reprojection carries valid-pixel coverage and keeps incomplete
 interpolation support out of the scene. Source matches estimate a relative
@@ -175,6 +190,9 @@ by filtering the list with `grep`.
 | `--no-onef-object-mask` | Do not mask objects in the registered-dither fit (later steps still do). |
 | `--onef-mode MODE` | `fallback` (default) uses the single-frame scan; `auto` tries dither then scan. |
 | `--onef-trend-mode MODE` | `large` uses 501 pixels (default); `vlarge` uses 101 pixels for all scan fits. |
+| `--onef-scan-mode MODE` | `legacy` (default) fits source-unmasked scan profiles; `masked-continuous` masks grown objects and smooths neighboring column profiles. |
+| `--onef-continuity-px N` | Gaussian smoothing sigma in pixels for `masked-continuous` (default 8). |
+| `--no-onef-amp-lowk` | Skip the default-on amplifier-local 2D correction in scan fallback; retain the detector-wide y-only correction. |
 | `--vlarge-visit-module KEY` | Override a visit/module to `vlarge`; repeat with `PROGRAM:OBSERVTN:VISIT:MODULE`. |
 | `--dither-diagnostics` | In `auto` mode, run optional held-out row/tile RMS diagnostics; never gates dither model application. |
 | `--no-figures` | Skip the per-exposure step figures. |

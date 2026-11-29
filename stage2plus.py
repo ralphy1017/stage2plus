@@ -4,15 +4,19 @@
 For each exposure in a dither group (same visit, detector, filter and pupil)
 it writes two products from the input science. By default it fits an
 unmasked single-frame keep-trend scan, subtracts a primary NMF wisp model,
-fits object-masked amplifier-local and detector-wide y-only low-k components,
-then fits a residual NMF model. The optional auto mode first tries a
+fits object-masked amplifier-local (enabled by default) and detector-wide
+y-only low-k components, then fits a residual NMF model. Pass
+``--no-onef-amp-lowk`` to skip only the amplifier-local component. The
+optional auto mode first tries a
 registered-dither model using all overlapping peers, then uses the per-frame
 fit only when that fit cannot be computed:
 
-  cal_sky_renorm/  object mask -> scan -> primary NMF -> masked low-k ->
+  cal_sky_renorm/  object mask -> scan -> primary NMF -> optional amp-local
+                   low-k + detector-wide y low-k ->
                    residual NMF -> masked median sky -> Background2D ->
                    masked pedestal
-  cal/             input - scan - low-k - both NMF models; sky retained
+  cal/             input - scan - optional amp-low-k - detector-y low-k -
+                   both NMF models; sky retained
 
 Models and masks go to models/, one step-by-step figure per exposure to
 figures/, and per-exposure measurements to summary.json. Long-wave groups run
@@ -45,7 +49,7 @@ from scipy import ndimage as ndi
 import steps
 from figures import BIN, plot_steps
 
-VERSION = "2.12"
+VERSION = "2.14"
 MIN_DITHERS = 1
 DITHER_MIN_DITHERS = 2
 DETECTOR_PATTERN = re.compile(r"^NRC[AB](?:[1-4]|LONG)$")
@@ -86,15 +90,26 @@ def _scan_onef(exp: steps.Exposure, fallback_bad: np.ndarray,
                lowk_object_mask: np.ndarray, *,
                trend_mode: str,
                trend_block: int,
+               scan_mode: str,
+               continuity_sigma: float,
                capture_components: bool,
                dither_attempted: bool, dither_error: str | None,
                selection_reason: str) -> tuple[np.ndarray, dict]:
-    """Fit the source-unmasked scan; low-k fits follow the primary NMF pass."""
-    model, scan_meta = steps.scan_onef(exp.science, fallback_bad, trend_block)
+    """Fit the selected scan; low-k fits follow the primary NMF pass."""
+    protected = (lowk_object_mask if scan_mode == "masked-continuous" else None)
+    model, scan_meta = steps.scan_onef(
+        exp.science, fallback_bad, trend_block, fit_mask=protected,
+        continuity_sigma=(continuity_sigma if scan_mode == "masked-continuous" else 0.0))
     components = ({"scan": _display_bin(model)} if capture_components else None)
     return model, {"method": "SELF", "status": "REVIEW", "applied": True,
-                   "object_mask": False,
-                   "fit_mask": ("SCAN: INVALID ONLY; LOW-K: INVALID+GROWN OBJECTS+"
+                   "object_mask": scan_mode == "masked-continuous",
+                   "scan_mode": scan_mode,
+                   "continuity_sigma_px": (continuity_sigma
+                                            if scan_mode == "masked-continuous" else 0.0),
+                   "fit_mask": (("SCAN: INVALID+GROWN OBJECTS+DILATED 4PX; "
+                                 "LOW-K: SAME; PRIMARY NMF BEFORE LOW-K")
+                                if scan_mode == "masked-continuous" else
+                                "SCAN: INVALID ONLY; LOW-K: INVALID+GROWN OBJECTS+"
                                 "DILATED 4PX; PRIMARY NMF SUBTRACTED BEFORE LOW-K"),
                    "lowk_object_mask": True,
                    "qc_accepted": None,
@@ -105,7 +120,10 @@ def _scan_onef(exp: steps.Exposure, fallback_bad: np.ndarray,
                    "trend_mode": trend_mode,
                    "trend_block": trend_block,
                    "fallback": {**scan_meta, "trend_mode": trend_mode,
-                                "algorithm": "SCAN_KEEP_TREND_THEN_NMF_THEN_MASKED_AMP_2D_AND_GLOBAL_Y_POLY"},
+                                "algorithm": (
+                                    "MASKED_CONTINUOUS_SCAN_THEN_NMF_THEN_MASKED_AMP_2D_AND_GLOBAL_Y_POLY"
+                                    if scan_mode == "masked-continuous" else
+                                    "SCAN_KEEP_TREND_THEN_NMF_THEN_MASKED_AMP_2D_AND_GLOBAL_Y_POLY")},
                    "_components": components,
                    "model_rms": scan_meta["model_rms"],
                    "fit_fraction": scan_meta["fit_fraction"]}
@@ -118,11 +136,13 @@ def fit_onef(exp: steps.Exposure, peers: list[steps.Exposure], good: np.ndarray,
              peer_exclusions: list[np.ndarray], target_sources: np.ndarray,
              peer_sources: list[np.ndarray], dither_diagnostics: bool,
              onef_mode: str, trend_mode: str,
-             trend_block: int) -> tuple[np.ndarray, dict]:
+             trend_block: int, scan_mode: str,
+             continuity_sigma: float) -> tuple[np.ndarray, dict]:
     """Select the scan by default; optionally try dither first in auto mode."""
     if onef_mode == "fallback":
         return _scan_onef(exp, fallback_bad, lowk_object_mask,
                           trend_mode=trend_mode, trend_block=trend_block,
+                          scan_mode=scan_mode, continuity_sigma=continuity_sigma,
                           capture_components=capture_components,
                           dither_attempted=False,
                           dither_error=None,
@@ -151,6 +171,7 @@ def fit_onef(exp: steps.Exposure, peers: list[steps.Exposure], good: np.ndarray,
     del dither_model
     return _scan_onef(exp, fallback_bad, lowk_object_mask,
                       trend_mode=trend_mode, trend_block=trend_block,
+                      scan_mode=scan_mode, continuity_sigma=continuity_sigma,
                       capture_components=capture_components,
                       dither_attempted=True,
                       dither_error=dither_error,
@@ -198,7 +219,8 @@ def process_group(label: str, paths: list[str], cfg: dict) -> dict:
             cfg["figures"],
             [onef_masks[j] for j in peer_indices], objects[i],
             [objects[j] for j in peer_indices], cfg["dither_diagnostics"],
-            cfg["onef_mode"], trend_mode, trend_block)
+            cfg["onef_mode"], trend_mode, trend_block,
+            cfg["onef_scan_mode"], cfg["onef_continuity_px"])
         onef_components = onef_meta.pop("_components", None)
 
         wisp_primary = wisp_residual = wisp = None
@@ -215,13 +237,53 @@ def process_group(label: str, paths: list[str], cfg: dict) -> dict:
             after_primary = (after_scan - wisp_primary if wisp_primary is not None
                              else after_scan)
 
-            # The low-k fit sees the WISP-subtracted scene, with the existing
-            # grown-object mask and four-pixel extra dilation.
-            lowk_amp, amp_meta = steps.fit_amp_local_lowk(
-                after_primary, exp.invalid, lowk_masks[i])
+            # The amplifier-local correction is enabled by default but can be
+            # disabled for extended sources. The detector-wide y-only fit
+            # below remains active in either mode.
+            amp_lowk_enabled = cfg.get("onef_amp_lowk", True)
+            if amp_lowk_enabled:
+                try:
+                    lowk_amp, amp_meta = steps.fit_amp_local_lowk(
+                        after_primary, exp.invalid, lowk_masks[i])
+                    amp_meta["enabled"] = True
+                except ValueError as exc:
+                    # With a cluster filling an amplifier, there may be too few
+                    # unmasked tiles to estimate a local detector term. Preserve
+                    # that region instead of forcing a fit through source light.
+                    lowk_amp = np.zeros_like(after_primary, dtype=np.float32)
+                    amp_meta = {"algorithm": "AMP_LOCAL_2D_SKIPPED",
+                                "enabled": True,
+                                "reason": str(exc), "fit_fraction": float(
+                                    (~exp.invalid & ~lowk_masks[i]).mean()),
+                                "local_model_rms": 0.0,
+                                "skipped_amplifiers": ["ALL"]}
+            else:
+                lowk_amp = np.zeros_like(after_primary, dtype=np.float32)
+                amp_meta = {"algorithm": "AMP_LOCAL_2D_DISABLED",
+                            "enabled": False,
+                            "reason": "disabled by --no-onef-amp-lowk",
+                            "fit_fraction": None, "local_model_rms": 0.0,
+                            "skipped_amplifiers": []}
+            onef_meta["amp_local_lowk_enabled"] = bool(amp_lowk_enabled)
+            onef_meta["fallback"]["amp_local_lowk_enabled"] = bool(amp_lowk_enabled)
+            scan_label = ("MASKED_CONTINUOUS_SCAN"
+                          if onef_meta.get("scan_mode") == "masked-continuous"
+                          else "SCAN_KEEP_TREND")
+            onef_meta["fallback"]["algorithm"] = (
+                f"{scan_label}_THEN_NMF_THEN_MASKED_AMP_2D_AND_GLOBAL_Y_POLY"
+                if amp_lowk_enabled else
+                f"{scan_label}_THEN_NMF_THEN_GLOBAL_Y_POLY_ONLY")
             after_amp = after_primary - lowk_amp
-            lowk_y, y_meta = steps.fit_global_y_polynomial(
-                after_amp, exp.invalid, lowk_masks[i])
+            try:
+                lowk_y, y_meta = steps.fit_global_y_polynomial(
+                    after_amp, exp.invalid, lowk_masks[i])
+            except ValueError as exc:
+                # A fully masked detector row has no safe sky estimate.
+                lowk_y = np.zeros_like(after_amp, dtype=np.float32)
+                y_meta = {"algorithm": "GLOBAL_Y_POLY_SKIPPED",
+                          "reason": str(exc), "fit_fraction": float(
+                              (~exp.invalid & ~lowk_masks[i]).mean()),
+                          "model_rms": 0.0}
             onef = scan + lowk_amp + lowk_y
             after_onef = exp.science - onef
             after_lowk = (after_onef - wisp_primary if wisp_primary is not None
@@ -236,10 +298,11 @@ def process_group(label: str, paths: list[str], cfg: dict) -> dict:
                 "lowk_fit_order": "AFTER_PRIMARY_NMF"})
             onef_meta["model_rms"] = onef_meta["fallback"]["model_rms"]
             onef_meta["fit_fraction"] = min(
-                onef_meta["fallback"]["fit_fraction"],
-                amp_meta["fit_fraction"], y_meta["fit_fraction"])
+                [onef_meta["fallback"]["fit_fraction"], y_meta["fit_fraction"]]
+                + ([amp_meta["fit_fraction"]] if amp_lowk_enabled else []))
             if onef_components is not None:
-                onef_components["amp_local"] = _display_bin(lowk_amp)
+                onef_components["amp_local"] = (
+                    _display_bin(lowk_amp) if amp_lowk_enabled else None)
                 onef_components["global_y"] = _display_bin(lowk_y)
 
             # A second fit only captures template-shaped residuals left by
@@ -306,12 +369,15 @@ def process_group(label: str, paths: list[str], cfg: dict) -> dict:
                  "TRNBLOCK": (onef_meta["trend_block"] or 0,
                               "scan trend window; 0 if dither selected"),
                  "ONEFVER": ("DITH-PH25" if onef_meta["method"] == "DITHER"
-                             else "SCAN-KT4", "selected 1/f implementation"),
+                             else ("SCAN-MC1" if onef_meta.get("scan_mode") == "masked-continuous"
+                                   else "SCAN-KT4"), "selected 1/f implementation"),
                  "DITH1F": (onef_meta["applied"], "1/f correction applied"),
                  "ONEFOBJ": (onef_meta["object_mask"],
                              "objects masked in selected 1/f fit"),
                  "LOWKOBJ": (bool(onef_meta.get("lowk_object_mask", False)),
                              "objects masked while fitting low-k terms"),
+                 "AMPLOWK": (bool(onef_meta.get("amp_local_lowk_enabled", False)),
+                             "amplifier-local low-k enabled for scan fallback"),
                  "LOWKDIL": (steps.LOWK_MASK_DILATION
                              if onef_meta.get("lowk_object_mask", False) else 0,
                              "extra low-k object mask dilation (pixels)"),
@@ -336,9 +402,12 @@ def process_group(label: str, paths: list[str], cfg: dict) -> dict:
         if onef_meta["method"] == "SELF":
             cal_order = "MASK-SCAN-NMF-LK-NMF"
             sky_order = "MASK-SCAN-NMF-LK-NMF-MED-BKG-PED"
-            cal_history = "SCI = input - scan - primary NMF - low-k - residual NMF"
-            sky_history = ("SCI = input - scan - primary NMF - low-k - residual NMF"
-                           " - median sky - Background2D - pedestal")
+            cal_terms = ["scan", "primary NMF"]
+            if onef_meta.get("amp_local_lowk_enabled", False):
+                cal_terms.append("amplifier-local low-k")
+            cal_terms.extend(["detector-wide y low-k", "residual NMF"])
+            cal_history = "SCI = input - " + " - ".join(cal_terms)
+            sky_history = (cal_history + " - median sky - Background2D - pedestal")
         else:
             cal_order = "MASK-DITHER-NMF"
             sky_order = "MASK-DITHER-NMF-MED-BKG-PED"
@@ -364,11 +433,19 @@ def process_group(label: str, paths: list[str], cfg: dict) -> dict:
             trend_label = (f"{onef_meta['trend_mode']} / {onef_meta['trend_block']} px"
                            if onef_meta["trend_block"] else
                            f"{onef_meta['trend_mode']} / scan not used")
+            if onef_meta["method"] != "SELF":
+                amp_panel_label = "Amplifier-local low-k model (not used in dither mode)"
+            elif onef_meta.get("amp_local_lowk_enabled", False):
+                amp_panel_label = "Masked amplifier-local low-k model (enabled)"
+            else:
+                amp_panel_label = "Amplifier-local low-k model (disabled)"
             plot_steps(out / "figures" / (Path(name).stem + "_steps.png"),
                        f"{name} | {detector} {band} | 1/f {onef_meta['method']} "
                        f"({onef_meta['status']}; trend {trend_label})",
                        [("Input SCI", exp.science, "sky"),
-                        (("Mask for low-k fits (scan stays unmasked); sky mask"
+                        (("Scan + low-k object mask; sky mask"
+                          if onef_meta["method"] == "SELF" and onef_meta["object_mask"] else
+                          "Mask for low-k fits (scan stays unmasked); sky mask"
                           if onef_meta["method"] == "SELF" else
                           "Object mask (black), sky mask (grey)"),
                          sky_mask.astype(np.uint8) + lowk_masks[i], "mask"),
@@ -377,7 +454,7 @@ def process_group(label: str, paths: list[str], cfg: dict) -> dict:
                         ("Primary NMF wisp model", wisp_primary, "model"),
                         (("After scan + primary NMF" if onef_meta["method"] == "SELF"
                           else "After dither 1/f + NMF"), after_primary, "sky"),
-                        ("Masked amplifier-local low-k model",
+                        (amp_panel_label,
                          None if onef_components is None else onef_components["amp_local"], "model_binned"),
                         ("Masked detector-wide y polynomial",
                          None if onef_components is None else onef_components["global_y"], "model_binned"),
@@ -419,11 +496,14 @@ def write_models(exp, path: Path, objects, lowk_mask, sky_mask, onef, background
     primary.header["ONEFSTAT"] = (onef_meta["status"], "selected method QC status")
     primary.header["ONEFAPPL"] = (onef_meta["applied"], "1/f model subtracted")
     primary.header["ONEFVER"] = ("DITH-PH25" if onef_meta["method"] == "DITHER"
-                                  else "SCAN-KT4", "selected 1/f implementation")
+                                  else ("SCAN-MC1" if onef_meta.get("scan_mode") == "masked-continuous"
+                                        else "SCAN-KT4"), "selected 1/f implementation")
     primary.header["ONEFOBJ"] = (onef_meta["object_mask"],
                                   "objects masked in selected 1/f fit")
     primary.header["LOWKOBJ"] = (bool(onef_meta.get("lowk_object_mask", False)),
                                   "objects masked while fitting low-k terms")
+    primary.header["AMPLOWK"] = (bool(onef_meta.get("amp_local_lowk_enabled", False)),
+                                  "amplifier-local low-k enabled for scan fallback")
     primary.header["LOWKDIL"] = (steps.LOWK_MASK_DILATION
                                   if onef_meta.get("lowk_object_mask", False) else 0,
                                   "extra low-k object mask dilation (pixels)")
@@ -459,7 +539,8 @@ def write_models(exp, path: Path, objects, lowk_mask, sky_mask, onef, background
         hdus.append(fits.ImageHDU(wisp.astype(np.float32), exp.sci_header, name="WISP"))
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(path.name + ".writing")
-    fits.HDUList(hdus).writeto(temp, overwrite=True, output_verify="silentfix")
+    fits.HDUList(hdus).writeto(temp, overwrite=True, checksum=True,
+                               output_verify="silentfix")
     temp.replace(path)
 
 
@@ -518,6 +599,13 @@ def main() -> int:
     parser.add_argument("--onef-trend-mode", choices=("large", "vlarge"),
                         default="large",
                         help="keep-trend scan strength: large uses a 501-pixel trend window (default); vlarge uses 101")
+    parser.add_argument("--onef-scan-mode", choices=("legacy", "masked-continuous"),
+                        default="legacy",
+                        help="legacy fits unmasked scan profiles; masked-continuous excludes the grown+dilated object mask and smooths neighboring column profiles")
+    parser.add_argument("--onef-continuity-px", type=float, default=8.0,
+                        help="Gaussian regularization sigma in pixels for masked-continuous scan profiles (default 8)")
+    parser.add_argument("--no-onef-amp-lowk", action="store_true",
+                        help="disable the default-on amplifier-local 2D low-k subtraction in scan fallback; keep detector-wide y correction active")
     parser.add_argument("--vlarge-visit-module", action="append", default=[],
                         metavar="PROGRAM:OBSERVTN:VISIT:MODULE",
                         help="apply vlarge to this visit/module; repeat as needed, e.g. 01063:001:004:B")
@@ -526,6 +614,8 @@ def main() -> int:
     args = parser.parse_args()
     if args.workers < 1:
         parser.error("--workers must be positive")
+    if args.onef_continuity_px < 0:
+        parser.error("--onef-continuity-px must be nonnegative")
     if args.dither_diagnostics and args.onef_mode != "auto":
         parser.error("--dither-diagnostics requires --onef-mode auto")
 
@@ -598,6 +688,9 @@ def main() -> int:
                           "workers": args.workers,
                           "onef_mode": args.onef_mode,
                           "default_trend_mode": args.onef_trend_mode,
+                          "onef_scan_mode": args.onef_scan_mode,
+                          "onef_continuity_px": args.onef_continuity_px,
+                          "onef_amp_lowk": not args.no_onef_amp_lowk,
                           "trend_mode_group_counts": trend_mode_group_counts,
                           "vlarge_visit_module_overrides": sorted(vlarge_selectors),
                           "unmatched_vlarge_visit_module_overrides": sorted(
@@ -614,6 +707,9 @@ def main() -> int:
            "dither_diagnostics": args.dither_diagnostics,
            "onef_mode": args.onef_mode,
            "onef_trend_mode": args.onef_trend_mode,
+           "onef_scan_mode": args.onef_scan_mode,
+           "onef_continuity_px": args.onef_continuity_px,
+           "onef_amp_lowk": not args.no_onef_amp_lowk,
            "trend_modes": trend_modes}
     print(f"Starting {len(paths)} exposures in {len(groups)} dither groups "
           f"({len(long_groups)} LW, {len(short_groups)} SW); up to {args.workers} workers",
@@ -626,11 +722,14 @@ def main() -> int:
                      key=lambda r: r["file"])
     summary = {"stage2plus": VERSION,
                "method": (
-                   ("unmasked Jumprope-style keep-trend scan (501 px default; "
-                    "101 px for vlarge-selected groups) -> primary NMF wisp -> "
-                    "object-masked amplifier-local 2D and detector-wide y-polynomial "
-                    "low-k -> residual NMF fit (default); PHANGS-style multi-exposure "
-                    "dither is opt-in"
+                   (("masked continuous keep-trend scan using the grown+dilated object mask"
+                     if args.onef_scan_mode == "masked-continuous" else
+                     "unmasked Jumprope-style keep-trend scan")
+                    + " (501 px default; 101 px for vlarge-selected groups) -> primary NMF wisp -> "
+                    + ("object-masked amplifier-local 2D" if not args.no_onef_amp_lowk
+                       else "no amplifier-local 2D")
+                    + " and detector-wide y-polynomial low-k -> residual NMF fit "
+                    "(default); PHANGS-style multi-exposure dither is opt-in"
                     if args.onef_mode == "fallback" else
                     "object mask -> PHANGS-style multi-exposure dither 1/f "
                     "or Jumprope-style scan fallback")
@@ -641,14 +740,23 @@ def main() -> int:
                             "onef_mode": args.onef_mode.upper(),
                             "default_trend_mode": args.onef_trend_mode.upper(),
                             "default_trend_block": steps.SCAN_TREND_BLOCKS[args.onef_trend_mode],
+                            "onef_scan_mode": args.onef_scan_mode,
+                            "onef_continuity_px": args.onef_continuity_px,
+                            "onef_amp_lowk": not args.no_onef_amp_lowk,
                             "trend_mode_group_counts": trend_mode_group_counts,
                             "vlarge_visit_module_overrides": sorted(vlarge_selectors),
                             "unmatched_vlarge_visit_module_overrides": sorted(
                                 vlarge_selectors - matched_vlarge_selectors),
-                            "fallback_method": "SCAN_KEEP_TREND_THEN_NMF_THEN_MASKED_AMP_2D_AND_GLOBAL_Y_POLY",
+                            "fallback_method": (
+                                ("MASKED_CONTINUOUS_SCAN" if args.onef_scan_mode == "masked-continuous"
+                                 else "SCAN_KEEP_TREND")
+                                + "_THEN_NMF_THEN_"
+                                + ("MASKED_AMP_2D_AND_" if not args.no_onef_amp_lowk
+                                   else "")
+                                + "GLOBAL_Y_POLY"),
                             "dither_diagnostics": cfg["dither_diagnostics"],
                             "onef_object_mask": cfg["onef_object_mask"],
-                            "fallback_object_mask": False,
+                            "fallback_object_mask": args.onef_scan_mode == "masked-continuous",
                             "fallback_lowk_object_mask": True,
                             "lowk_mask_growth_cap_px": steps.MASK_GROWTH_CAP,
                             "lowk_mask_dilation_px": steps.LOWK_MASK_DILATION,
@@ -656,10 +764,14 @@ def main() -> int:
                             "dither_fit_mask": ("INVALID+SOURCE; WISP INCLUDED"
                                                 if cfg["onef_object_mask"]
                                                 else "INVALID ONLY; SOURCES+WISP INCLUDED"),
-                            "fallback_fit_mask": ("SCAN INVALID ONLY; PRIMARY NMF THEN LOW-K "
+                            "fallback_fit_mask": ("SCAN AND LOW-K INVALID+GROWN SOURCE MASK+DILATED 4PX"
+                                                  if args.onef_scan_mode == "masked-continuous" else
+                                                  "SCAN INVALID ONLY; PRIMARY NMF THEN LOW-K "
                                                   "INVALID+GROWN SOURCE MASK+DILATED 4PX"),
-                            "fallback_wisp_order": ("SCAN->NMF_PRIMARY->MASKED_AMP2D+GLOBAL_Y->"
-                                                    "NMF_RESIDUAL"),
+                            "fallback_wisp_order": (
+                                "SCAN->NMF_PRIMARY->"
+                                + ("MASKED_AMP2D+" if not args.no_onef_amp_lowk else "")
+                                + "GLOBAL_Y->NMF_RESIDUAL"),
                             "dither_wisp_mask": False,
                             "fallback_wisp_mask": False,
                             "dither_reprojection": "full WCS plus matched-source translation",

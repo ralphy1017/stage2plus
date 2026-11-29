@@ -501,28 +501,33 @@ def _scan_1f_xy(image: np.ndarray, invalid: np.ndarray,
                 block_rows: int = SCAN_BLOCK_ROWS,
                 trend_block: int = SCAN_TREND_BLOCK,
                 clip_hi: float = 0.90,
-                sky_quantile: float = 0.40) -> tuple[np.ndarray, dict]:
+                sky_quantile: float = 0.40,
+                fit_mask: np.ndarray | None = None,
+                continuity_sigma: float = 0.0) -> tuple[np.ndarray, dict]:
     """Vectorized ProFound-style scan model in detector XY orientation.
 
     Estimate column profiles in row blocks and row profiles across the full
     width. Keep their centered 40th-percentile structure after removing a
     running-median trend of the configured width, matching the Jumprope
     keep_trend=True behavior. A 501-pixel window is the ``large`` setting;
-    101 pixels is the more protective ``vlarge`` setting. No segmentation/
-    source mask is applied; the upper 10% of valid values are still clipped
-    regardless of whether they belong to sources. Masked science pixels are
-    not changed by this model.
+    101 pixels is the more protective ``vlarge`` setting. An optional source
+    mask protects astronomical structure while estimating profiles; the
+    correction is still evaluated beneath the masked sources. A small
+    ``continuity_sigma`` regularizes adjacent detector-column estimates.
     """
     original = np.asarray(image, dtype=np.float32)
-    bad = np.asarray(invalid, dtype=bool) | ~np.isfinite(original) | (original == 0)
-    good = ~bad
+    output_bad = np.asarray(invalid, dtype=bool) | ~np.isfinite(original) | (original == 0)
+    fit_bad = output_bad.copy()
+    if fit_mask is not None:
+        fit_bad |= np.asarray(fit_mask, dtype=bool)
+    good = ~fit_bad
     if good.sum() < 1000:
         raise ValueError("Too few usable pixels for single-frame 1/f scan")
     clip_value = float(np.quantile(original[good], clip_hi))
     # Input SCI is float32; retain that precision and halve the full-frame
     # working copy compared with float64.
     scan = original.copy()
-    scan[bad | (scan > clip_value)] = np.nan
+    scan[fit_bad | (scan > clip_value)] = np.nan
     ny, nx = scan.shape
 
     row_slices = []
@@ -550,6 +555,12 @@ def _scan_1f_xy(image: np.ndarray, invalid: np.ndarray,
             trend = ndi.median_filter(filled, size=wx, mode="nearest") if wx > 1 else 0.0
             row_map[y0:y1] = np.where(finite, values - trend, 0.0)[None, :]
 
+    # The row profiles are amplifier-local. A small filter across the
+    # transposed row axis removes abrupt seams while retaining local structure.
+    if continuity_sigma > 0:
+        row_map = ndi.gaussian_filter1d(row_map, sigma=continuity_sigma,
+                                        axis=0, mode="nearest")
+
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
         column_profile = np.nanquantile(scan, sky_quantile, axis=1)
@@ -564,18 +575,26 @@ def _scan_1f_xy(image: np.ndarray, invalid: np.ndarray,
     if finite_column.any():
         filled_column = np.interp(np.arange(ny), np.flatnonzero(finite_column),
                                   centered[finite_column])
+        if continuity_sigma > 0:
+            filled_column = ndi.gaussian_filter1d(
+                filled_column, sigma=continuity_sigma, mode="nearest")
         trend_column = (ndi.median_filter(filled_column, size=wy, mode="nearest")
                         if wy > 1 else 0.0)
-        column_map = np.where(finite_column, centered - trend_column, 0.0).astype(np.float32)
+        column_map = (filled_column - trend_column).astype(np.float32)
     else:
         column_map = np.zeros(ny, dtype=np.float32)
 
     model = row_map + column_map[:, None]
-    model[bad] = 0.0
-    stats = {"algorithm": "PROFOUND_SCAN_KEEP_TREND",
+    model[output_bad] = 0.0
+    stats = {"algorithm": ("MASKED_CONTINUOUS_SCAN_KEEP_TREND"
+                            if fit_mask is not None or continuity_sigma > 0
+                            else "PROFOUND_SCAN_KEEP_TREND"),
              "clip_hi": clip_hi, "clip_value": clip_value,
              "sky_quantile": sky_quantile, "block_rows": block_rows,
              "trend_block": trend_block, "keep_trend": True,
+             "object_mask_fraction": (float(np.mean(fit_mask))
+                                      if fit_mask is not None else 0.0),
+             "continuity_sigma_px": float(continuity_sigma),
              "row_profile_coverage": float(np.isfinite(row_profiles).mean()),
              "column_profile_coverage": float(finite_column.mean()),
              "fit_fraction": float(np.isfinite(scan).mean()),
@@ -584,12 +603,19 @@ def _scan_1f_xy(image: np.ndarray, invalid: np.ndarray,
 
 
 def scan_onef(image: np.ndarray, invalid: np.ndarray,
-              trend_block: int = SCAN_TREND_BLOCK) -> tuple[np.ndarray, dict]:
+              trend_block: int = SCAN_TREND_BLOCK, *,
+              fit_mask: np.ndarray | None = None,
+              continuity_sigma: float = 0.0) -> tuple[np.ndarray, dict]:
     """Single-frame scan; trend_block selects JUMPROPE large/vlarge strength."""
     if trend_block not in SCAN_TREND_BLOCKS.values():
         raise ValueError(f"Unsupported keep-trend window: {trend_block}")
+    if continuity_sigma < 0:
+        raise ValueError("continuity_sigma must be nonnegative")
     model_xy, meta = _scan_1f_xy(np.asarray(image).T, np.asarray(invalid).T,
-                                 trend_block=trend_block)
+                                 trend_block=trend_block,
+                                 fit_mask=(None if fit_mask is None else
+                                           np.asarray(fit_mask).T),
+                                 continuity_sigma=continuity_sigma)
     return np.asarray(model_xy.T, dtype=np.float32), meta
 
 
@@ -695,14 +721,24 @@ def fit_amp_local_lowk(image: np.ndarray, invalid: np.ndarray,
     shared = _surface_evaluate(shared_coef, xx_global, yy, global_degree)
     local = np.zeros_like(image, dtype=np.float32)
     local_stats = {}
+    skipped_amplifiers = []
     amp_width = nx // 4
     for amp in range(4):
         select = amps == amp
         if select.sum() < (local_degree + 1) * (local_degree + 2) // 2 + 5:
-            raise ValueError(f"Too few low-k tiles in amplifier {amp + 1}")
+            local_stats[f"A{amp + 1}"] = {"status": "SKIPPED_TOO_FEW_TILES",
+                                          "tiles": int(select.sum())}
+            skipped_amplifiers.append(f"A{amp + 1}")
+            continue
         xlocal = 2.0 * (xs[select] - amp * amp_width) / max(amp_width - 1, 1) - 1.0
-        local_coef, fit_stats = _robust_surface_fit(
-            xlocal, yg[select], z[select], local_degree)
+        try:
+            local_coef, fit_stats = _robust_surface_fit(
+                xlocal, yg[select], z[select], local_degree)
+        except ValueError:
+            local_stats[f"A{amp + 1}"] = {"status": "SKIPPED_UNSTABLE_FIT",
+                                          "tiles": int(select.sum())}
+            skipped_amplifiers.append(f"A{amp + 1}")
+            continue
         x0, x1 = amp * amp_width, (amp + 1) * amp_width
         xl = (2.0 * np.arange(amp_width, dtype=np.float32) /
               max(amp_width - 1, 1) - 1.0)
@@ -726,6 +762,7 @@ def fit_amp_local_lowk(image: np.ndarray, invalid: np.ndarray,
                    "local_degree": local_degree,
                    "shared_fit": shared_stats,
                    "amplifiers": local_stats,
+                   "skipped_amplifiers": skipped_amplifiers,
                    "shared_surface_rms": float(np.sqrt(np.mean(
                        shared[good].astype(np.float64) ** 2))),
                    "local_model_rms": float(np.sqrt(np.mean(

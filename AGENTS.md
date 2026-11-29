@@ -3,19 +3,21 @@
 This file applies to the standalone `stage2plus` repository. Read
 [README.md](README.md) for supported CLI use, [CONTEXT.md](CONTEXT.md) for the
 scientific decision history, and [DEVELOPMENT.md](DEVELOPMENT.md) for recent
-SKYSURFIR findings and remaining validation goals. The current local v2.12
-code keeps
-object masks out of the keep-trend scan, uses an initial
+SKYSURFIR findings and remaining validation goals. The current local v2.14
+default keeps object masks out of the keep-trend scan, uses an initial
 Photutils mask plus a 512-pixel coarse background and 2.0σ/3-pixel residual
 segmentation to capture faint outskirts. The default order is scan, primary
-NMF subtraction, masked amplifier-local and detector-wide y-only low-k fits,
+NMF subtraction, default-on masked amplifier-local and detector-wide y-only
+low-k fits,
 then residual NMF. The two-frame NMF-order test is under
 `diagnostics/wisp-order-mini-20261107/`; the original production outputs were
 not modified. `cal/` subtracts only 1/f and both NMF corrections;
 `cal_sky_renorm/` also gets median, `Background2D`, and pedestal subtraction.
 The scan uses the `large` 501-pixel trend window by default; `vlarge` uses 101
-pixels and can be selected globally or for specific visit/modules. The v2.12
-trend-window option has not yet been validated broadly.
+pixels and can be selected globally or for specific visit/modules. The
+opt-in `--onef-scan-mode masked-continuous` fits profiles outside the grown
+and dilated object mask, then applies a smoothed correction under sources. It
+was tested on observation 01208/004 only and is not broadly validated.
 
 The earlier v2.6 20-exposure rerun is at
 `/data5/rzi/jp/stage2plus-fallback-default-mini-20261103/`; the user reviewed
@@ -25,9 +27,11 @@ summary and this worktree's status before acting.
 ## Identify the code and run before acting
 
 - Check `git status`, the current commit, and the input/output paths first.
-  The v2.12 default fits the source-unmasked scan, subtracts primary NMF,
+  The v2.14 default fits the source-unmasked scan, subtracts primary NMF,
   then fits object-masked amplifier and detector-wide low-k terms followed by
-  a residual NMF pass. Its scan trend window is 501 (`large`) unless
+  a residual NMF pass. `--no-onef-amp-lowk` disables only the amplifier-local
+  component; detector-wide y-only correction stays enabled. Its scan trend
+  window is 501 (`large`) unless
   `--onef-trend-mode vlarge` or `--vlarge-visit-module` selects 101. The
   `--onef-mode auto` option opts into dither-first processing.
   The two-frame injection test is not a production rerun or broad science
@@ -46,18 +50,19 @@ summary and this worktree's status before acting.
 
 ## Preserve the science contract
 
-1. Keep the v2.12 order for the default single-frame path: Photutils source
+1. Keep the v2.14 order for the default single-frame path: Photutils source
    segmentation and grown masks; source-unmasked keep-trend scan; primary NMF
    fit and subtraction; object-masked amplifier-local and detector-wide
-   low-k fits; residual NMF fit and subtraction; object-masked median sky;
+   low-k fits (the amplifier-local term is on by default); residual NMF fit
+   and subtraction; object-masked median sky;
    `Background2D` residual sky; then masked scalar pedestal. The low-k maps
    are part of the one per-frame 1/f model, not a separate sky subtraction.
    In optional dither mode, fit the dither correction then one NMF model; the
    single-frame low-k fit is used only if dither fitting fails. PHANGS pjpipe
    destriping was tried and dropped at the user's request.
 2. Keep the output branches scientifically distinct. `cal/` subtracts only
-   the selected 1/f model (including its masked amplifier-local and
-   detector-wide low-k terms) and the wisp template. Do not subtract its
+   the selected 1/f model (including the detector-wide low-k term and the
+   amplifier-local term when enabled) and the wisp template. Do not subtract its
    median, `Background2D`, or pedestal; object-free regions in this product
    are used for absolute sky measurements. `cal_sky_renorm/` additionally
    subtracts the object-masked median, `Background2D` residual, and final
@@ -67,7 +72,7 @@ summary and this worktree's status before acting.
    Keep PRIMARY, ERR, DQ, AREA, VAR_POISSON, VAR_RNOISE, VAR_FLAT, and ASDF
    data in both outputs, replacing only SCI and adding provenance
    cards/history. Preserve FITS checksums.
-4. The v2.12 default `--onef-mode fallback` fits the Jumprope-style
+4. The v2.14 default `--onef-mode fallback` fits the Jumprope-style
    single-frame scan (`keep_trend=True`) using detector-invalid pixels only.
    `--onef-trend-mode large` selects the 501-pixel trend window by default;
    `vlarge` selects 101 pixels globally. Repeated
@@ -81,8 +86,10 @@ summary and this worktree's status before acting.
    shared surface is a local correction. A degree-2 polynomial in detector
    y, constant across x, models broad horizontal structure. Apply the fitted
    low-k surfaces under source pixels and subtract the scan and both surfaces
-   once as one model. `LOWKMASK`, `LOWKOBJ`, and `LOWKDIL` record the mask and
-   settings. `--onef-mode auto` opts into
+   once as one model. `--no-onef-amp-lowk` omits only the amplifier-local
+   four-region correction; keep the detector-wide y polynomial. `AMPLOWK`
+   records the switch, while `LOWKMASK`, `LOWKOBJ`, and `LOWKDIL` record the
+   fit mask and settings. `--onef-mode auto` opts into
    dither fitting; it applies every computable dither model even when optional
    held-out QC fails, and uses the scan only when the dither scene/row model
    cannot be computed. `DITHQC` records optional diagnostics separately; it
@@ -100,6 +107,12 @@ summary and this worktree's status before acting.
    passing optional QC is marked `ONEFSTAT=REVIEW`. A selected scan failure,
    or failure of both methods in auto mode, must fail the group rather than
    write an uncorrected product.
+   Keep `--onef-scan-mode legacy` as the default until source-flux and
+   diffuse-sky validation is complete. The opt-in `masked-continuous` mode
+   uses the grown+dilated object mask and `--onef-continuity-px` controls its
+   Gaussian smoothing. If an amplifier has too few unmasked low-k tiles,
+   skip and record only that amplifier's local surface; inspect residual
+   offsets there rather than fitting through a cluster.
 5. Group by FITS `PROGRAM`, `OBSERVTN`, `VISIT`, `VISITGRP`, `SEQ_ID`,
    `ACT_ID`, detector, filter, and pupil; require at least one exposure.
    In `auto` mode, dither fitting needs one overlapping peer (two group
