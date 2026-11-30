@@ -3,15 +3,14 @@
 **Audience:** future agents developing the standalone Stage2Plus reducer and
 its SKYSURFIR integration.
 
-**Status:** Local v2.14 keeps the v2.12 default per-frame order and 501-pixel
-`large` trend window. It adds an opt-in `masked-continuous` scan fit that uses
-the grown+dilated object mask while measuring profiles and smooths adjacent
-column estimates (8 px by default). The default scan remains unmasked. A new
-default-on switch controls the amplifier-local 2D low-k correction;
-`--no-onef-amp-lowk` disables that four-region component while retaining the
-detector-wide y-only correction. The
-new mode was tested on all available cal exposures for program 01208,
-observation 004; it has not been pushed or adopted as the general default.
+**Status:** v2.15 preserves the existing standard defaults and adds the opt-in
+`--cluster-mode` preset from the user's 01208/004 cluster review. It uses a
+masked-continuous scan with the vlarge 101-pixel trend and 8-pixel continuity,
+disables both smooth low-k terms inside 1/f, and retains NMF wisp correction
+followed by the existing sky steps. It was compared on 18 frames; this does
+not establish cluster-flux recovery or a general default. The standalone
+`--no-onef-amp-lowk` and `--no-onef-global-y-lowk` controls remain available.
+The standard scan remains source-unmasked with its 501-pixel trend.
 The local low-k fitter now skips only an amplifier with too few valid tiles,
 and model FITS are written with checksums. The default per-frame order remains
 keep-trend scan, primary NMF fit/subtraction, object-masked 2D low-k fit, then
@@ -27,6 +26,77 @@ injected WISP pattern; the revised order reduced that to 3–6%. This is not
 broad source-flux or diffuse-light validation, and production outputs were
 not changed.
 
+## 2026-11-29: scan-and-wisp-only low-k isolation test on 01208/004
+
+For the extended cluster, a local opt-out `--no-onef-global-y-lowk` was added
+to isolate the stripe scan from the detector-wide y-polynomial low-k term.
+Used together with `--no-onef-amp-lowk`, the fallback subtracts the masked
+continuous keep-trend scan and NMF wisp fits, without either smooth 1/f
+surface. The defaults remain unchanged. The sky-retaining `cal/` branch
+subtracts only those 1/f and WISP corrections. `cal_sky_renorm/` additionally
+subtracts the object-masked global median, one detector-wide Photutils
+`Background2D` surface, and the final masked pedestal.
+
+The mini-run covered all six 04101 F150W dithers on NRCB2 and NRCB4 plus six
+NRCBLONG F277W mask companions (18 exposures, three groups, two workers).
+It completed 18/18 with zero group errors and applied the scan correction to
+all 18; the NMF WISP template was available for the six NRCB4 frames. All 36
+output SCI extensions passed CHECKSUM/DATASUM verification and record
+`AMPLOWK=False`, `YLOWK=False`. The sky-subtracted masked medians are within
+1.5e-11 MJy/sr of zero. The 2D background fit excluded 19–47 of 64 boxes in
+the short-wave frames, leaving sparse sky constraints in the most crowded
+exposures.
+
+- Products and 18 step figures:
+  `/data5/rzi/jp/stage2plus-1208004-simple-global-bg-2d-20261129/`
+- Default-versus-simple final-product comparisons (four PNGs):
+  `/data5/rzi/jp/stage2plus-1208004-simple-global-bg-2d-20261129/comparison_to_default/`
+- Input manifest: `/tmp/stage2plus-1208004-simple-global-background-test.txt`
+
+The comparison is visual evidence only, not an injected cluster-flux
+recovery test. The sky-subtracted 2D surface is fit from unmasked boxes and
+interpolated across the frame; incomplete object masks can still bias that
+surface. Keep the absolute-sky `cal/` product separate from this
+sky-subtracted branch. These opt-outs are bundled by v2.15 `--cluster-mode`;
+standard defaults are unchanged.
+
+## 2026-11-30: vlarge 101-pixel comparison on 01208/004
+
+Reran the same 18-frame cluster sample with only the keep-trend window changed
+from `large` 501 pixels to `vlarge` 101 pixels. Both amplifier-local and
+detector-wide y-polynomial low-k terms remained disabled; masks, scan
+continuity, NMF ordering, global median, and `Background2D` sky subtraction
+were held fixed. The run completed 18/18 with zero group errors. All output
+SCI headers record `TRNBLOCK=101`, `AMPLOWK=False`, and `YLOWK=False`; all 36
+output SCI checksums passed.
+
+- vlarge products and 18 step figures:
+  `/data5/rzi/jp/stage2plus-1208004-simple-vlarge-101-20261130/`
+- 101-vs-501 comparisons (one sheet per NRCBLONG, NRCB2, NRCB4 group):
+  `/data5/rzi/jp/stage2plus-1208004-simple-vlarge-101-20261130/comparison_to_501px/`
+- 501-pixel reference products:
+  `/data5/rzi/jp/stage2plus-1208004-simple-global-bg-2d-20261129/`
+
+The final image panels are visually close at the shared stretch, while the
+difference panels show that the fitted stripe models differ across detector
+regions. This is a comparison of these frames, not evidence of unbiased
+cluster-flux recovery or a new default selection.
+
+## 2026-11-30: Cluster Mode packaging
+
+The reviewed 101-pixel simple workflow is available as the opt-in
+`--cluster-mode` preset. It fixes `onef-mode=fallback`,
+`onef-trend-mode=vlarge` (101 px), `onef-scan-mode=masked-continuous`, and
+8-pixel continuity, and disables both amplifier-local and detector-wide y
+low-k terms. It keeps the existing object segmentation, NMF wisp passes, and
+sky branches. The `cal/` branch retains sky; `cal_sky_renorm/` subtracts the
+masked median, `Background2D`, and pedestal. Standard defaults are unchanged.
+Outputs record `CLMODE=True`, and `summary.json` records `cluster_mode: true`.
+
+The implementation is packaged in v2.15. The 18-frame evidence is at
+`/data5/rzi/jp/stage2plus-1208004-simple-vlarge-101-20261130/`. This is a
+reviewed workflow for the tested 01208/004 frames, not broad flux validation.
+
 ## User goal
 
 The standing default remains the source-unmasked per-frame
@@ -40,8 +110,8 @@ The long-term scope is all selected science imaging, including groups with
 fewer than four dithers. Instrument-specific adapters and validation are
 required: current Stage2Plus supports NIRCam imaging, and its NIRCam masks,
 templates, and thresholds must not be applied blindly to NIRISS or MIRI. The
-general default remains the v2.12 source-unmasked scan followed by NMF and
-masked low-k corrections. The local v2.14 code also accepts
+general v2.15 standard default remains the source-unmasked scan followed by
+NMF and masked low-k corrections. The local code also accepts
 `--onef-trend-mode`, `--onef-scan-mode`, `--onef-continuity-px`, and
 per-visit `--vlarge-visit-module` overrides. Unsupported or failed exposures
 must receive an explicit hold or failure status, never silently pass through
@@ -278,7 +348,7 @@ ERR, ASDF, and retained-HDU checks. That validates file assembly for those
 examples; it does not establish science quality across the database. The
 pilot did not run Image3 or perform a complete source-flux injection study.
 
-## Current v2.14 default and optional modes
+## Current v2.15 standard default and optional modes
 
 The current default remains the single-frame unmasked scan, primary NMF,
 object-masked amplifier-local and detector-wide y-only low-k fits, and a
@@ -328,7 +398,7 @@ fields, or set `--onef-trend-mode vlarge` globally. For low-k fitting,
    computed dither model. Validate source flux and diffuse-sky recovery before
    treating the local candidate as production-ready.
 
-## Sky-preserving output semantics (v2.14)
+## Sky-preserving output semantics (v2.15)
 
 `cal/` is the product for absolute sky measurements. It subtracts the
 keep-trend scan, primary NMF model, the default-on masked amplifier-local

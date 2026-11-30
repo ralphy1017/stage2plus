@@ -1,6 +1,6 @@
 # stage2plus: project context and validation record
 
-Updated 2026-11-28. This document explains why the current reducer has its
+Updated 2026-11-30. This document explains why the current reducer has its
 particular order and what has actually been tested. Use [README.md](README.md)
 for installation and CLI examples; use [AGENTS.md](AGENTS.md) for operational
 rules when changing or running the code.
@@ -204,7 +204,31 @@ manifest: `/tmp/stage2plus-1208004-cluster-sw-before-fix.txt`.
    in all five. These are execution and background diagnostics, not source
    flux or diffuse-light validation.
 
-## Current v2.14 default mode and recorded products
+## 2026-11-30: Cluster Mode (v2.15)
+
+After inspecting the 101-pixel comparison on the 01208/004 cluster, the user
+named the reviewed workflow **Cluster Mode**. `--cluster-mode` presets the
+single-frame masked-continuous scan, vlarge 101-pixel trend, and 8-pixel
+continuity. It disables both amplifier-local 2D and detector-wide y-polynomial
+low-k terms inside the 1/f model. The stripe scan and primary/residual NMF
+wisp fits remain active. The sky-retaining `cal/` subtracts only those
+corrections; `cal_sky_renorm/` additionally subtracts the masked global
+median, one detector-wide `Background2D`, and the pedestal. Standard defaults
+for other observations are unchanged.
+
+The 18-frame 01208/004 mini-run completed with zero group errors. The 101- and
+501-pixel final images look similar under matched stretches, while their
+difference maps show detector-structured changes. This visual test does not
+establish injected cluster-flux recovery or validate the mode for every
+extended-source observation. The SCI and model FITS record `CLMODE`, and the
+run summary records `cluster_mode`.
+
+- 101-pixel products, all step figures, and comparisons:
+  `/data5/rzi/jp/stage2plus-1208004-simple-vlarge-101-20261130/`
+- 501-pixel simple-workflow reference:
+  `/data5/rzi/jp/stage2plus-1208004-simple-global-bg-2d-20261129/`
+
+## Current v2.15 standard default mode and recorded products
 
 `steps.read_exposure` reads `SCI_ORIG` when present, otherwise `SCI`, and
 identifies unusable pixels from DO_NOT_USE DQ (grown one pixel), nonfinite or

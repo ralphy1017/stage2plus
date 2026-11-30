@@ -120,6 +120,25 @@ The default remains `legacy`, which preserves the existing source-unmasked
 scan. This candidate was tested only on JWST program 01208, observation 004;
 it is not yet a generally validated replacement.
 
+### Cluster Mode
+
+Use `--cluster-mode` for the reviewed extended-cluster workflow. It selects
+the single-frame masked-continuous scan, the `vlarge` 101-pixel trend, and
+8-pixel profile continuity. It disables both amplifier-local 2D and
+detector-wide y-polynomial low-k fits while retaining scan striping removal
+and primary/residual NMF wisp fits. `cal/` retains the sky; `cal_sky_renorm/`
+also subtracts the masked global median, detector-wide `Background2D`, and
+pedestal. The standard defaults for other observations do not change.
+
+```bash
+python stage2plus.py --input-list cluster-inputs.txt \
+  --output-dir cluster-stage2plus --workers 16 --cluster-mode
+```
+
+This mode was compared on 18 frames from program 01208, observation 004. The
+visual comparison does not establish general cluster-flux recovery.
+`CLMODE` in FITS headers and `cluster_mode` in `summary.json` identify its use.
+
 Full-WCS reprojection carries valid-pixel coverage and keeps incomplete
 interpolation support out of the scene. Source matches estimate a relative
 translation; the residuals, including whether they meet the former 0.1-pixel
@@ -193,6 +212,8 @@ by filtering the list with `grep`.
 | `--onef-scan-mode MODE` | `legacy` (default) fits source-unmasked scan profiles; `masked-continuous` masks grown objects and smooths neighboring column profiles. |
 | `--onef-continuity-px N` | Gaussian smoothing sigma in pixels for `masked-continuous` (default 8). |
 | `--no-onef-amp-lowk` | Skip the default-on amplifier-local 2D correction in scan fallback; retain the detector-wide y-only correction. |
+| `--no-onef-global-y-lowk` | Skip the detector-wide y-polynomial correction in scan fallback; retain the scan stripe model and NMF. |
+| `--cluster-mode` | Use the tested 101-pixel masked-continuous cluster preset; see above. |
 | `--vlarge-visit-module KEY` | Override a visit/module to `vlarge`; repeat with `PROGRAM:OBSERVTN:VISIT:MODULE`. |
 | `--dither-diagnostics` | In `auto` mode, run optional held-out row/tile RMS diagnostics; never gates dither model application. |
 | `--no-figures` | Skip the per-exposure step figures. |
