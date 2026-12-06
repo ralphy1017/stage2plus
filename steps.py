@@ -23,7 +23,7 @@ from scipy.spatial import cKDTree
 
 # HDUs copied from each input into the output FITS.
 KEEP_HDUS = ("PRIMARY", "SCI", "ERR", "DQ", "AREA", "VAR_POISSON",
-             "VAR_RNOISE", "VAR_FLAT", "ASDF")
+             "VAR_RNOISE", "VAR_FLAT", "ASDF", "WISP_SOURCE_MASK")
 
 SEGMENT_NSIGMA = 2.0
 SEGMENT_MIN_PIXELS = 3
@@ -36,7 +36,8 @@ WISP_SUPPORT_GROWTH = 8    # pixels excluded around the wisp template support
 MAX_HELDOUT = 2            # dithers withheld from each 1/f scene for QC
 MIN_DITHER_SCENE_PEERS = 1
 SCAN_BLOCK_ROWS = 512
-SCAN_TREND_BLOCKS = {"large": 501, "vlarge": 101}
+SCAN_TREND_BLOCKS = {"jumprope": 501, "large": 501, "vlarge": 101}
+SCAN_KEEP_TREND = {"jumprope": False, "large": True, "vlarge": True}
 SCAN_TREND_BLOCK = SCAN_TREND_BLOCKS["large"]
 LOWK_MASK_DILATION = 4
 GLOBAL_Y_POLY_DEGREE = 2
@@ -62,25 +63,41 @@ class Exposure:
     detector: str
     band: str
     invalid: np.ndarray
+    onef_mask: np.ndarray
+    science_ext: str
 
 
-def read_exposure(path: Path) -> Exposure:
-    """Read SCI_ORIG when present (the uncorrected science), else SCI."""
+def read_exposure(path: Path, *, prefer_original: bool = True) -> Exposure:
+    """Read SCI_ORIG when requested and available, otherwise SCI.
+
+    Stable Stage2Plus and Cluster Mode use the original science array when
+    present. The explicit ProFound comparison path requests current SCI.
+    """
     with fits.open(path, memmap=False, lazy_load_hdus=True) as hdul:
-        science = np.array(hdul["SCI_ORIG" if "SCI_ORIG" in hdul else "SCI"].data,
-                           dtype=np.float32)
+        science_ext = "SCI_ORIG" if prefer_original and "SCI_ORIG" in hdul else "SCI"
+        science = np.array(hdul[science_ext].data, dtype=np.float32)
         err = np.array(hdul["ERR"].data, dtype=np.float32)
         dq = np.asarray(hdul["DQ"].data, dtype=np.uint32)
         sci_header = hdul["SCI"].header.copy()
         detector = str(hdul[0].header["DETECTOR"]).upper()
         band = str(hdul[0].header["FILTER"]).upper()
+        protected = (np.asarray(hdul["WISP_SOURCE_MASK"].data) != 0
+                     if "WISP_SOURCE_MASK" in hdul else
+                     np.zeros(science.shape, dtype=bool))
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", FITSFixedWarning)
         wcs = WCS(sci_header)
     # JWST DO_NOT_USE, grown by one pixel, plus unusable values.
     bad = ndi.maximum_filter((dq & 1) != 0, size=3, mode="nearest")
     invalid = bad | ~np.isfinite(science) | (science == 0) | ~np.isfinite(err) | (err <= 0)
-    return Exposure(path, science, err, wcs, sci_header, detector, band, invalid)
+    # JUMPROPE's ProFound scan masks only DO_NOT_USE (dilated 3x3), zero/NaN
+    # SCI, and its optional precomputed WISP source mask. In particular, ERR
+    # flags and Photutils object masks are not added to this fit mask.
+    onef_mask = (ndi.maximum_filter((dq & 1) != 0, size=3,
+                                    mode="constant", cval=0)
+                 | ~np.isfinite(science) | (science == 0) | protected)
+    return Exposure(path, science, err, wcs, sci_header, detector, band,
+                    invalid, onef_mask, science_ext)
 
 
 def robust_sigma(values: np.ndarray) -> float:
@@ -619,6 +636,136 @@ def scan_onef(image: np.ndarray, invalid: np.ndarray,
     return np.asarray(model_xy.T, dtype=np.float32), meta
 
 
+def _runmed_r_median(values: np.ndarray, width: int) -> np.ndarray:
+    """Match stats::runmed(..., endrule='median') including Tukey end rules."""
+    x = np.asarray(values, dtype=np.float64)
+    n = x.size
+    width = int(width)
+    if width < 1:
+        raise ValueError("runmed width must be positive")
+    if width % 2 == 0:
+        width += 1
+    if width > n:
+        width = 1 + 2 * ((n - 1) // 2)
+    half = width // 2
+    if n == 0 or width == 1:
+        return x.copy()
+
+    # stats::runmed first keeps the end samples, computes full centred
+    # windows, then stats::smoothEnds applies progressively wider symmetric
+    # medians and Tukey's endpoint rule.
+    result = x.copy()
+    if n > 2 * half:
+        medians = ndi.median_filter(x, size=width, mode="nearest")
+        result[half:n - half] = medians[half:n - half]
+
+    def median3(a: float, b: float, c: float) -> float:
+        return float(np.median((a, b, c)))
+
+    smooth = result.copy()
+    if half >= 1 and n >= 3:
+        if half >= 2:
+            smooth[1] = median3(result[0], result[1], result[2])
+            smooth[-2] = median3(result[-1], result[-2], result[-3])
+        if half >= 3:
+            for i in range(3, half + 1):
+                odd_width = 2 * i - 1
+                smooth[i - 1] = float(np.median(result[:odd_width]))
+                smooth[n - i] = float(np.median(result[n - odd_width:]))
+        smooth[0] = median3(result[0], smooth[1],
+                            smooth[1] - 2.0 * (smooth[2] - smooth[1]))
+        smooth[-1] = median3(result[-1], smooth[-2],
+                             smooth[-2] - 2.0 * (smooth[-3] - smooth[-2]))
+    return smooth
+
+
+def profound_sky_scan(image: np.ndarray, mask: np.ndarray, *,
+                      trend_block: int = 501,
+                      keep_trend: bool = False
+                      ) -> tuple[np.ndarray, np.ndarray, dict]:
+    """Faithful NumPy port of ProFound::profoundSkyScan's NIRCam ``xy`` call.
+
+    For full 2048-square NIRCam images the Jumprope scan block is
+    ``c(512, 2048)``; nonstandard image dimensions use the full image shape.
+    Return the raw row+column correction map, corrected SCI (masked pixels are
+    restored to their input values), and compact fit metadata.
+    """
+    original = np.asarray(image, dtype=np.float32)
+    mask = np.asarray(mask, dtype=bool) | ~np.isfinite(original)
+    ny, nx = original.shape
+    block_rows, block_cols = ((512, 2048) if (ny, nx) == (2048, 2048)
+                              else (ny, nx))
+    if trend_block < 1 or trend_block % 2 == 0:
+        raise ValueError("ProFound trend_block must be a positive odd integer")
+    work = original.astype(np.float64, copy=True)
+    work[mask] = np.nan
+    good_values = work[np.isfinite(work)]
+    if good_values.size == 0:
+        raise ValueError("Too few usable pixels for ProFound 1/f scan")
+    # This matches clip=c(0.0, 0.9): the lower clip is inactive and the
+    # global 90th-percentile tail is excluded from both scan profiles.
+    clip_value = float(np.quantile(good_values, 0.90, method="linear"))
+    work[work > clip_value] = np.nan
+
+    def profile_from_r_matrix(flat: np.ndarray, nrow: int,
+                              original_length: int) -> tuple[np.ndarray, np.ndarray]:
+        ncol = original_length // nrow
+        matrix = flat.reshape((nrow, ncol), order="F")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            profile = np.nanquantile(matrix, 0.40, axis=0, method="linear")
+        na_fraction = np.isnan(matrix).sum(axis=0) / nrow
+        profile[na_fraction > 1.0] = np.nan  # ProFound good_frac=0
+        return profile, na_fraction
+
+    # First profile/map: matrix(image, nrow=scan_block[1]) in R column-major
+    # order, expanded back into the original image shape.
+    flat = work.ravel(order="F")
+    row_profile, row_na_fraction = profile_from_r_matrix(
+        flat, block_rows, original.size)
+    row_center = float(np.nanmedian(row_profile))
+    row_flat = np.repeat(row_profile - row_center, block_rows)
+    row_map = row_flat.reshape(original.shape, order="F")
+    if keep_trend:
+        for y0 in range(0, ny - block_rows + 1, block_rows):
+            y1 = y0 + block_rows
+            mean_rows = np.nanmean(row_map[y0:y1], axis=0)
+            trends = _runmed_r_median(mean_rows, trend_block)
+            row_map[y0:y1] -= trends[None, :]
+    row_map[~np.isfinite(row_map)] = 0.0
+
+    # Second profile/map follows matrix(t(image), nrow=scan_block[2]) and the
+    # transpose used by ProFound to restore the detector's XY orientation.
+    flat_t = work.ravel(order="C")
+    col_profile, col_na_fraction = profile_from_r_matrix(
+        flat_t, block_cols, original.size)
+    col_center = float(np.nanmedian(col_profile))
+    col_flat_t = np.repeat(col_profile - col_center, block_cols)
+    col_map = col_flat_t.reshape((nx, ny), order="F").T
+    if keep_trend:
+        for x0 in range(0, nx - block_cols + 1, block_cols):
+            x1 = x0 + block_cols
+            mean_cols = np.nanmean(col_map[:, x0:x1], axis=1)
+            trends = _runmed_r_median(mean_cols, trend_block)
+            col_map[:, x0:x1] -= trends[:, None]
+    col_map[~np.isfinite(col_map)] = 0.0
+
+    model = np.asarray(row_map + col_map, dtype=np.float32)
+    corrected = original - model
+    corrected[mask] = original[mask]
+    stats = {"algorithm": "PROFOUND_SKYSCAN_XY",
+             "scan_block": [int(block_rows), int(block_cols)],
+             "clip": [0.0, 0.9], "clip_value": clip_value,
+             "sky_quantile": 0.40, "trend_block": int(trend_block),
+             "keep_trend": bool(keep_trend),
+             "mask_fraction": float(mask.mean()),
+             "row_profile_coverage": float(np.isfinite(row_profile).mean()),
+             "column_profile_coverage": float(np.isfinite(col_profile).mean()),
+             "fit_fraction": float(np.isfinite(work).mean()),
+             "model_rms": float(np.sqrt(np.mean(model[~mask].astype(np.float64) ** 2)))}
+    return model, corrected.astype(np.float32, copy=False), stats
+
+
 def _surface_design(x: np.ndarray, y: np.ndarray, degree: int) -> np.ndarray:
     """Low-order 2D polynomial basis, ordered by total degree."""
     return np.column_stack([x ** i * y ** (total - i)
@@ -958,7 +1105,8 @@ def fit_wisp(image: np.ndarray, err: np.ndarray, excluded: np.ndarray,
 # Output -----------------------------------------------------------------------
 
 def write_fits(exp: Exposure, path: Path, science: np.ndarray, cards: dict,
-               history: str) -> None:
+               history: str,
+               extra_images: dict[str, np.ndarray] | None = None) -> None:
     """Copy the input's KEEP_HDUS with SCI replaced and annotated."""
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(path.name + ".writing")
@@ -981,6 +1129,9 @@ def write_fits(exp: Exposure, path: Path, science: np.ndarray, cards: dict,
                 header.add_history(history)
                 hdu = fits.ImageHDU(np.asarray(science, np.float32), header, name="SCI")
             hdus.append(hdu)
+        for name, image in (extra_images or {}).items():
+            hdus.append(fits.ImageHDU(np.asarray(image, np.float32),
+                                      exp.sci_header, name=name))
         try:
             fits.HDUList(hdus).writeto(temp, overwrite=True, checksum=True,
                                        output_verify="silentfix")

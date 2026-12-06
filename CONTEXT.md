@@ -1,39 +1,91 @@
 # stage2plus: project context and validation record
 
-Updated 2026-11-30. This document explains why the current reducer has its
+Updated 2026-12-06. This document explains why the current reducer has its
 particular order and what has actually been tested. Use [README.md](README.md)
 for installation and CLI examples; use [AGENTS.md](AGENTS.md) for operational
 rules when changing or running the code.
 
-## Purpose and scope
+## Purpose and stable v2.14 workflow
 
 `stage2plus` prepares JWST NIRCam Stage 2 calibrated exposures for drizzling.
-It operates on groups of dithers from one observation, detector, filter, and
-pupil. The science goals are to suppress detector-fixed 1/f striping and NIRCam
-wisps while keeping object flux out of the fitted backgrounds, and to provide
-both a sky-retaining exposure and a sky-subtracted exposure. It is independent
-of Jumprope's execution architecture. The bundled FITS bases are the existing
-fixed NMF wisp templates; no Jumprope runtime is invoked.
+It suppresses detector-fixed 1/f structure and NIRCam wisps while preserving
+a sky-retaining `cal/` product for measuring absolute sky, plus a separate
+sky-subtracted product for mosaicking. The code is independent of JUMPROPE's
+runtime and execution architecture. The stable default is the reviewed v2.14
+single-frame keep-trend scan workflow; Cluster Mode is a separately selectable
+reviewed preset.
 
-The v2 pipeline has two outputs for each input:
+The stable default sequence is:
+
+1. Read `SCI_ORIG` when present, otherwise `SCI`, and build the expanded
+   Photutils object mask for wisp and low-k fitting.
+2. Fit a source-unmasked scan model with 40th-percentile profiles, upper
+   90-percentile clipping, and `keep_trend=True` using the 501-pixel `large`
+   window. This suppresses stripe-like structure while retaining shorter
+   profile variations. The scan-only intermediate saves its selected model as
+   `SKY_Pro1oF`.
+3. Fit and subtract the primary NMF wisp model, then fit object-masked
+   amplifier-local 2D and detector-wide y-polynomial low-k corrections. Fit a
+   residual NMF model after those corrections. The fitted coefficient-weighted
+   NMF model, rather than the basis alone, is subtracted.
+4. Write `cal/` with the scan, low-k, and NMF corrections applied while
+   retaining the sky. For `cal_sky_renorm/`, additionally subtract the
+   object-masked median, masked `Background2D`, and scalar pedestal. These are
+   additive sky corrections, not multiplicative photometric renormalization.
+
+Cluster Mode changes the scan to a masked-continuous 101-pixel (`vlarge`)
+trend with 8-pixel profile continuity and disables both smooth low-k terms.
+It retains the NMF fits and output sky steps. The reviewed 18-frame evidence
+is specific to program 01208, observation 004 and is not an injected-flux
+recovery validation.
 
 | Output | SCI content | Intended use |
 | --- | --- | --- |
-| `cal/` | input − scan − primary NMF − masked low-k − residual NMF | Exposure for absolute sky measurements; no median-sky, `Background2D`, or pedestal subtraction. |
-| `cal_sky_renorm/` | `cal/` − object-masked median sky − `Background2D` residual − final scalar pedestal | Sky-subtracted drizzle input with near-zero masked background. |
+| `Pro1oF/` | input − selected initial scan model; includes `SKY_Pro1oF` | Inspect the scan correction. |
+| `cal/` | input − selected 1/f/low-k terms − primary/residual NMF models | Measure sky in object-free regions. |
+| `cal_sky_renorm/` | `cal/` − masked median − `Background2D` − pedestal | Sky-subtracted drizzle input. |
 
-`cal/` receives only the 1/f and primary/residual wisp models; it does not
-receive median, `Background2D`, or pedestal subtraction, so object-free
-regions remain usable for measuring the true sky. The default per-frame path
-fits primary NMF after the keep-trend scan and before low-k fitting, then fits
-a small NMF residual after low-k correction. Sky fits follow both NMF passes.
-“Renormalization” in `cal_sky_renorm/` means additive median and pedestal
-corrections, not multiplication or photometric rescaling. Do not infer
-absolute sky surface brightness from `cal_sky_renorm/SCI`. Tests do not prove
-that the 1/f model cleanly separates detector artifacts from every true
-diffuse astronomical component.
+Do not measure absolute sky surface brightness from `cal_sky_renorm/SCI`.
+Registered-dither fitting remains available through `--onef-mode auto` and is
+not the stable default. The ProFound NumPy port remains available only as an
+explicit comparison setting (`--onef-scan-mode jumprope`); it is not the
+stable default. The user compared its 320-frame observation 01208/004 run to
+the v2.14 result and selected v2.14 as the better stable workflow. That
+visual preference is not a general source-flux recovery claim.
 
-## Scan trends and masked-continuous test (v2.13)
+## 2026-12-06: ProFound comparison and stable-version selection
+
+The explicit ProFound-port candidate was run on all 320 locally available `cal` exposures for
+program 01208, observation 004, using 16 leased CPUs. It completed 320/320
+with zero group errors; all 320 used and applied the single-frame ProFound
+scan, with `keep_trend=False`, `trend_block=501`, and both custom 2D low-k
+terms disabled. Matching NMF bases were available for 120 frames; nonzero
+NMF coefficients produced a correction in 41 frames. The other frames had no
+matching basis or a zero fitted model. Representative Pro1oF, cal,
+cal_sky_renorm, and model FITS checksums passed, as did sequential float32 SCI
+arithmetic closure.
+
+The before/after reference is the completed v2.14 masked-continuous,
+keep-trend-501 workflow with amplifier-local and detector-wide low-k terms
+enabled. This is a workflow comparison, not a controlled one-setting test;
+the scan mask, 1/f estimator, low-k terms, and NMF ordering differ. No
+injected cluster-flux recovery test was run, so visual differences are not
+proof of unbiased ICL preservation.
+
+- New products and 320 step figures: `/tmp/stage2plus-1208004-jumprope-20261206/`
+- Twenty scaled old/new final-product sheets:
+  `/tmp/stage2plus-1208004-jumprope-20261206/comparison_to_v214/`
+- v2.14 comparison products:
+  `/data5/rzi/jp/stage2plus-1208004-v214-cluster-inspection-20261129/`
+- Input manifest: `/tmp/stage2plus-1208004-inputs.txt`
+
+After visual review, the user selected v2.14 as the stable default. The
+ProFound-port path is retained as an explicit comparison option, not the
+default. This release also carries the previously reviewed `--cluster-mode`
+preset. See DEVELOPMENT.md for the complete local run paths. The stable
+release changes have not yet been pushed.
+
+## Historical: scan trends and masked-continuous test (v2.13)
 
 The keep-trend scan now supports JUMPROPE's two extended-source settings:
 `large` uses a 501-pixel running-median trend window and is the default;
@@ -50,7 +102,8 @@ comparison as a full Stage2Plus run. On 2026-11-28 an opt-in
 for program 01208, observation 004. It measures profiles outside the grown
 Photutils mask plus four pixels, applies the model beneath sources, and uses
 an 8-pixel Gaussian smoothing scale along detector columns and amplifier
-profile seams. The default remains `legacy`, the source-unmasked scan.
+profile seams. In that historical version, the default was `legacy`, the
+source-unmasked scan.
 
 In 13 long-wave frames with >50% of pixels covered by the object mask,
 masked-continuous `large` lowered median object-region model RMS by 57%,
@@ -228,11 +281,12 @@ run summary records `cluster_mode`.
 - 501-pixel simple-workflow reference:
   `/data5/rzi/jp/stage2plus-1208004-simple-global-bg-2d-20261129/`
 
-## Current v2.15 standard default mode and recorded products
+## Historical v2.15 standard default mode and recorded products
 
-`steps.read_exposure` reads `SCI_ORIG` when present, otherwise `SCI`, and
-identifies unusable pixels from DO_NOT_USE DQ (grown one pixel), nonfinite or
-zero science, and invalid ERR. Header fields `PROGRAM`, `OBSERVTN`, `VISIT`,
+For the stable and cluster paths, `steps.read_exposure` reads `SCI_ORIG` when
+present, otherwise `SCI`; the explicit ProFound comparison reads current
+`SCI`. It identifies unusable pixels from DO_NOT_USE DQ (grown one pixel),
+nonfinite or zero science, and invalid ERR. Header fields `PROGRAM`, `OBSERVTN`, `VISIT`,
 `VISITGRP`, `SEQ_ID`, `ACT_ID`, `DETECTOR`, `FILTER`, and `PUPIL` define each
 group; filenames are not used to decide dither membership. Input basenames
 must be unique. A group needs at least one exposure. The default single-frame

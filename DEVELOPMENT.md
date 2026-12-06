@@ -3,14 +3,47 @@
 **Audience:** future agents developing the standalone Stage2Plus reducer and
 its SKYSURFIR integration.
 
-**Status:** v2.15 preserves the existing standard defaults and adds the opt-in
-`--cluster-mode` preset from the user's 01208/004 cluster review. It uses a
-masked-continuous scan with the vlarge 101-pixel trend and 8-pixel continuity,
-disables both smooth low-k terms inside 1/f, and retains NMF wisp correction
-followed by the existing sky steps. It was compared on 18 frames; this does
-not establish cluster-flux recovery or a general default. The standalone
-`--no-onef-amp-lowk` and `--no-onef-global-y-lowk` controls remain available.
-The standard scan remains source-unmasked with its 501-pixel trend.
+**Current status (2026-12-06):** v2.14 is the stable default again, with the
+reviewed `--cluster-mode` preset included. The regular default uses the
+source-unmasked single-frame keep-trend scan (`large`, 501 pixels), then the
+primary NMF fit, object-masked amplifier-local and detector-wide y low-k
+fits, and residual NMF fit. It reads `SCI_ORIG` when available. Cluster Mode
+uses the reviewed masked-continuous `vlarge` 101-pixel scan with 8-pixel
+continuity, disables both smooth low-k fits, and retains NMF and sky-product
+steps. The 320-frame ProFound-port experiment completed but was visually
+judged inferior to the selected v2.14 result; it remains an explicit
+comparison option, not the default. Neither comparison establishes
+diffuse-cluster-flux recovery by injection.
+
+## 2026-12-06: explicit ProFound-port comparison on 01208/004
+
+The full available observation manifest contained 320 exposures in 120 groups
+(24 long-wave groups processed first, followed by 96 short-wave groups). With
+16 leased CPUs, the run produced 320 files each in `Pro1oF/`, `cal/`,
+`cal_sky_renorm/`, `models/`, and `figures/`; 320/320 1/f models were applied,
+with zero group errors. All used `ONEFVER=JPROFND`, `TRNMODE=jumprope`,
+`TRNBLOCK=501`, `KEEPTRND=False`, `AMPLOWK=False`, and `YLOWK=False`. NMF
+bases were available for 120 frames and 41 frames had at least one nonzero
+coefficient. Representative FITS products passed checksums; sequential
+float32 arithmetic closed for the scan, sky-retaining, and sky-subtracted
+branches. The R/NumPy scan comparison remains limited to synthetic frames.
+
+The before/after comparison uses the completed v2.14
+masked-continuous/501-pixel workflow with amplifier-local and detector-wide
+y low-k fits enabled. Because more than one estimator setting changed, this is
+not a one-parameter comparison. There was no injected cluster-flux recovery
+test.
+
+- v2.16 products and step figures: `/tmp/stage2plus-1208004-jumprope-20261206/`
+- scaled before/after contact sheets:
+  `/tmp/stage2plus-1208004-jumprope-20261206/comparison_to_v214/`
+- previous run: `/data5/rzi/jp/stage2plus-1208004-v214-cluster-inspection-20261129/`
+- input manifest: `/tmp/stage2plus-1208004-inputs.txt`
+
+The user visually preferred v2.14 and selected it as the stable default.
+This scan remains available through explicit settings but is not the default.
+The stable-default release and its documentation are being prepared for the
+repository.
 The local low-k fitter now skips only an amplifier with too few valid tiles,
 and model FITS are written with checksums. The default per-frame order remains
 keep-trend scan, primary NMF fit/subtraction, object-masked 2D low-k fit, then
@@ -97,21 +130,20 @@ The implementation is packaged in v2.15. The 18-frame evidence is at
 `/data5/rzi/jp/stage2plus-1208004-simple-vlarge-101-20261130/`. This is a
 reviewed workflow for the tested 01208/004 frames, not broad flux validation.
 
-## User goal
+## Historical user goal through 2026-11-30
 
-The standing default remains the source-unmasked per-frame
-`keep_trend=True` scan; the registered-dither method remains opt-in via
-`--onef-mode auto`. The current 01208/004 test adds an opt-in source-masked
-scan mode for this extended-source case. Keep the sky-retaining `cal/` and
-sky-subtracted `cal_sky_renorm/` branches consistent with the selected
-correction model.
+The standing default is again the source-unmasked per-frame
+`keep_trend=True` scan; registered-dither modeling is opt-in via
+`--onef-mode auto`. The 01208/004 tests added the source-masked Cluster Mode
+preset for extended-source cases. The ProFound-port comparison documented
+above did not replace the stable v2.14 default.
 
 The long-term scope is all selected science imaging, including groups with
 fewer than four dithers. Instrument-specific adapters and validation are
 required: current Stage2Plus supports NIRCam imaging, and its NIRCam masks,
 templates, and thresholds must not be applied blindly to NIRISS or MIRI. The
-general v2.15 standard default remains the source-unmasked scan followed by
-NMF and masked low-k corrections. The local code also accepts
+general v2.15 standard default at that time was the source-unmasked scan
+followed by NMF and masked low-k corrections. The local code also accepts
 `--onef-trend-mode`, `--onef-scan-mode`, `--onef-continuity-px`, and
 per-visit `--vlarge-visit-module` overrides. Unsupported or failed exposures
 must receive an explicit hold or failure status, never silently pass through
@@ -348,11 +380,11 @@ ERR, ASDF, and retained-HDU checks. That validates file assembly for those
 examples; it does not establish science quality across the database. The
 pilot did not run Image3 or perform a complete source-flux injection study.
 
-## Current v2.15 standard default and optional modes
+## Historical v2.15 standard default and optional modes
 
-The current default remains the single-frame unmasked scan, primary NMF,
+In v2.15, the default was the single-frame unmasked scan, primary NMF,
 object-masked amplifier-local and detector-wide y-only low-k fits, and a
-residual NMF pass. Its scan trend window defaults to 501 (`large`); choosing
+residual NMF pass. Its scan trend window defaulted to 501 (`large`); choosing
 `vlarge` changes the window to 101, globally or for listed visit/modules. The dither
 workflow described below is opt-in through
 `--onef-mode auto`; the user selected per-frame modeling after reviewing
@@ -398,7 +430,7 @@ fields, or set `--onef-trend-mode vlarge` globally. For low-k fitting,
    computed dither model. Validate source flux and diffuse-sky recovery before
    treating the local candidate as production-ready.
 
-## Sky-preserving output semantics (v2.15)
+## Historical v2.15 sky-preserving output semantics
 
 `cal/` is the product for absolute sky measurements. It subtracts the
 keep-trend scan, primary NMF model, the default-on masked amplifier-local
