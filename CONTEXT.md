@@ -83,7 +83,7 @@ After visual review, the user selected v2.14 as the stable default. The
 ProFound-port path is retained as an explicit comparison option, not the
 default. This release also carries the previously reviewed `--cluster-mode`
 preset. See DEVELOPMENT.md for the complete local run paths. The stable
-release changes have not yet been pushed.
+release is pushed to `ralphy1017/stage2plus` `main` in commit `dbbfc46`.
 
 ## Historical: scan trends and masked-continuous test (v2.13)
 

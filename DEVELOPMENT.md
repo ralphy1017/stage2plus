@@ -42,8 +42,8 @@ test.
 
 The user visually preferred v2.14 and selected it as the stable default.
 This scan remains available through explicit settings but is not the default.
-The stable-default release and its documentation are being prepared for the
-repository.
+The stable-default release and its documentation are pushed to
+`ralphy1017/stage2plus` `main` in commit `dbbfc46`.
 The local low-k fitter now skips only an amplifier with too few valid tiles,
 and model FITS are written with checksums. The default per-frame order remains
 keep-trend scan, primary NMF fit/subtraction, object-masked 2D low-k fit, then
